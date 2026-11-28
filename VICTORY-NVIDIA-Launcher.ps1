@@ -1,0 +1,512 @@
+﻿param(
+    [switch]$Check,
+    [string]$LauncherRoot = $PSScriptRoot,
+    [string]$DefaultEngine,
+    [string]$DefaultGame
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+
+$releasePage = 'https://github.com/trustno1-coder/VIctory-NVIDIA/releases'
+$backupEngine = if ($DefaultEngine) { $DefaultEngine } else { Join-Path $LauncherRoot 'victory.exe' }
+$backupGame = if ($DefaultGame) { $DefaultGame } else { $LauncherRoot }
+$pathsFile = Join-Path $LauncherRoot 'VICTORY-NVIDIA-Launcher.settings.json'
+$engineHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
+$menuFile = Join-Path $engineHome 'victory-settings.txt'
+$utf8 = [Text.UTF8Encoding]::new($false)
+
+function Write-SettingsFile([string]$Path, [string]$Content) {
+    $parent = Split-Path -Parent $Path
+    [void][IO.Directory]::CreateDirectory($parent)
+    $staged = Join-Path $parent ('.victory-launcher-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($staged, $Content, $utf8)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($staged, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($staged, $Path) }
+    } finally {
+        if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
+    }
+}
+
+function Get-MenuSettings {
+    $values = @{}
+    if (Test-Path -LiteralPath $menuFile -PathType Leaf) {
+        foreach ($line in [IO.File]::ReadAllLines($menuFile)) {
+            if ($line -cmatch '^\s*(VICTORY_[A-Z0-9_]+)\s*=(.*)$') { $values[$Matches[1]] = $Matches[2].Trim() }
+        }
+    }
+    return $values
+}
+
+function Set-MenuSettings($Values) {
+    $lines = if (Test-Path -LiteralPath $menuFile -PathType Leaf) { [IO.File]::ReadAllLines($menuFile) }
+    $kept = foreach ($line in $lines) {
+        if ($line -cnotmatch '^\s*(VICTORY_[A-Z0-9_]+)\s*=' -or !$Values.Contains($Matches[1])) { $line }
+    }
+    $updates = foreach ($key in $Values.Keys) { "$key=$($Values[$key])" }
+    Write-SettingsFile $menuFile ((@($kept | Where-Object { $null -ne $_ }) + @($updates)) -join "`r`n")
+}
+
+function Resolve-Engine([string]$Path) {
+    if (!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)) { throw '请选择从官方 Releases 下载的 victory.exe。' }
+    $file = Get-Item -LiteralPath $Path
+    if ($file.Extension -ne '.exe' -or $file.Name -eq 'game_scarlett_master.exe') { throw '发布内核应为 victory.exe。' }
+    return $file.FullName
+}
+
+function Resolve-Game([string]$Path) {
+    if ($Path -and (Test-Path -LiteralPath $Path -PathType Container)) { $Path = Join-Path $Path 'game_scarlett_master.exe' }
+    if (!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)) { throw '请选择包含 game_scarlett_master.exe 的游戏文件夹。' }
+    $file = Get-Item -LiteralPath $Path
+    if ($file.Name -ne 'game_scarlett_master.exe') { throw '请选择 game_scarlett_master.exe 或它所在的文件夹。' }
+    return $file.FullName
+}
+
+function Start-Engine([string]$Engine, [string[]]$Arguments) {
+    # All arguments are fixed command tokens or files resolved by Windows.
+    $argumentLine = ($Arguments | ForEach-Object { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' }) -join ' '
+    Start-Process -FilePath $Engine -ArgumentList $argumentLine -WorkingDirectory (Split-Path -Parent $Engine)
+}
+
+$form = [Windows.Forms.Form]::new()
+$form.Text = 'VICTORY-NVIDIA 启动器'
+$form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
+$form.AutoScaleMode = 'Dpi'
+$form.StartPosition = 'CenterScreen'
+$form.ClientSize = [Drawing.Size]::new(1010, 765)
+$form.MinimumSize = [Drawing.Size]::new(830, 665)
+$form.BackColor = [Drawing.Color]::FromArgb(244, 247, 250)
+
+function New-Table($Parent, [int]$Columns) {
+    $table = [Windows.Forms.TableLayoutPanel]::new()
+    $table.ColumnCount = $Columns
+    $table.Dock = 'Fill'
+    $table.AutoScroll = $true
+    [void]$Parent.Controls.Add($table)
+    return $table
+}
+
+function Add-Row($Table, [int]$Height) {
+    $row = $Table.RowCount
+    $Table.RowCount++
+    [void]$Table.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', $Height))
+    return $row
+}
+
+function Add-Label($Table, [string]$Text, [int]$Column, [int]$Row, [int]$Span = 1) {
+    $label = [Windows.Forms.Label]::new()
+    $label.Text = $Text
+    $label.Dock = 'Fill'
+    $label.TextAlign = 'MiddleLeft'
+    $label.ForeColor = [Drawing.Color]::FromArgb(23, 38, 52)
+    $Table.Controls.Add($label, $Column, $Row)
+    $Table.SetColumnSpan($label, $Span)
+    return $label
+}
+
+function Add-HelpLabel($Table, [string]$Text, [int]$Column, [int]$Row, [int]$Span = 1) {
+    $label = Add-Label $Table $Text $Column $Row $Span
+    $label.ForeColor = [Drawing.Color]::FromArgb(67, 86, 103)
+    return $label
+}
+
+function New-Button([string]$Text, [int]$Width = 116) {
+    $button = [Windows.Forms.Button]::new()
+    $button.Text = $Text
+    $button.Size = [Drawing.Size]::new($Width, 36)
+    return $button
+}
+
+function Add-Field($Table, [string]$Label, [string]$HelpText, $BrowseButton) {
+    $row = Add-Row $Table 37
+    [void](Add-Label $Table $Label 0 $row)
+    $box = [Windows.Forms.TextBox]::new()
+    $box.Anchor = 'Left, Right'
+    $box.AccessibleName = $Label
+    $box.AccessibleDescription = $HelpText
+    $Table.Controls.Add($box, 1, $row)
+    $Table.SetColumnSpan($box, 2)
+    $Table.Controls.Add($BrowseButton, 3, $row)
+    $row = Add-Row $Table 22
+    [void](Add-HelpLabel $Table $HelpText 1 $row 3)
+    return $box
+}
+
+function Add-Choice($Table, [string]$Label, [System.Collections.Specialized.OrderedDictionary]$Choices, [string]$DisabledHelp = '') {
+    $row = Add-Row $Table 42
+    [void](Add-Label $Table $Label 0 $row)
+    $box = [Windows.Forms.ComboBox]::new()
+    $box.DropDownStyle = 'DropDownList'
+    $box.Anchor = 'Left, Right'
+    $box.AccessibleName = $Label
+    $detail = Add-HelpLabel $Table '' 2 $row 2
+    $box.Tag = @{ Options = $Choices; Detail = $detail; DisabledHelp = $DisabledHelp }
+    foreach ($option in $Choices.Values) { [void]$box.Items.Add($option[0]) }
+    $Table.Controls.Add($box, 1, $row)
+    $box.Add_SelectedIndexChanged({ param($sender) Update-ChoiceHelp $sender })
+    $box.Add_EnabledChanged({ param($sender) Update-ChoiceHelp $sender })
+    $box.SelectedIndex = 0
+    return $box
+}
+
+function Set-Choice($Box, [string]$Value) {
+    if ($Box.Tag.Options.Contains($Value)) { $Box.SelectedItem = $Box.Tag.Options[$Value][0] }
+    else { $Box.SelectedIndex = 0 }
+}
+
+function Get-Choice($Box) { return @($Box.Tag.Options.Keys)[$Box.SelectedIndex] }
+
+function Update-ChoiceHelp($Box) {
+    if ($Box.SelectedIndex -lt 0) { return }
+    $helpText = if (!$Box.Enabled -and $Box.Tag.DisabledHelp) { $Box.Tag.DisabledHelp }
+    else { $Box.Tag.Options[(Get-Choice $Box)][1] }
+    $Box.Tag.Detail.Text = $helpText
+    $Box.AccessibleDescription = $helpText
+}
+
+function Add-Tab($Tabs, [string]$Text) {
+    $tab = [Windows.Forms.TabPage]::new($Text)
+    $tab.Padding = [Windows.Forms.Padding]::new(12)
+    $tab.BackColor = [Drawing.Color]::White
+    [void]$Tabs.TabPages.Add($tab)
+    return $tab
+}
+
+$shell = New-Table $form 1
+$shell.Padding = [Windows.Forms.Padding]::new(14, 8, 14, 8)
+$row = Add-Row $shell 44
+$heading = Add-Label $shell 'VICTORY-NVIDIA' 0 $row
+$heading.Font = [Drawing.Font]::new('Segoe UI Semibold', 19)
+$shell.RowCount++
+[void]$shell.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+$tabs = [Windows.Forms.TabControl]::new()
+$tabs.Dock = 'Fill'
+$shell.Controls.Add($tabs, 0, 1)
+$playTab = Add-Tab $tabs '启动与画面'
+$guideTab = Add-Tab $tabs '按键指南'
+$toolsTab = Add-Tab $tabs '官方工具'
+
+$row = Add-Row $shell 32
+$status = Add-Label $shell '选择官方 victory.exe 和游戏路径后即可启动。' 0 $row
+$status.AutoEllipsis = $true
+
+$playPage = New-Table $playTab 1
+$playPage.AutoScroll = $false
+$playPage.RowCount = 2
+[void]$playPage.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+[void]$playPage.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 46))
+$playScroll = [Windows.Forms.Panel]::new()
+$playScroll.AutoScroll = $true
+$playScroll.Dock = 'Fill'
+$playPage.Controls.Add($playScroll, 0, 0)
+$play = New-Table $playScroll 4
+$play.Dock = 'Top'
+$play.AutoScroll = $false
+$play.AutoSize = $true
+$play.AutoSizeMode = 'GrowAndShrink'
+[void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 124))
+[void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 42))
+[void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 58))
+[void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 124))
+$engineBrowse = New-Button '选择内核…'
+$engineBox = Add-Field $play '官方内核' '选择官方 Release 的 victory.exe。更新时下载新版，再在这里切换。' $engineBrowse
+$gameBrowse = New-Button '选择游戏…'
+$gameBox = Add-Field $play '游戏路径' '可以填游戏文件夹，或选择里面的 game_scarlett_master.exe。' $gameBrowse
+
+$console = Add-Choice $play '主机模式' ([ordered]@{
+    'series-s' = @('Series S（较轻）', '输出 1080p，提供较低的内部渲染档位。显卡余量有限时可先从这档起步。')
+    'series-x' = @('Series X（较重）', '使用较高的输出分辨率，适合优先追求画质且显卡还有余量时。')
+})
+$pictureS = Add-Choice $play 'Series S 画面' ([ordered]@{
+    '720' = @('720p 渲染 → 1080p 输出', '画质和负载的起点。可用游戏自带放大，或通过 DLSS Quality 输出 1080p。')
+    '1080' = @('1080p 原生渲染（DLAA）', '原生 1080p 加抗锯齿，细节更清晰、更吃显卡。需安装 DLSS 文件。')
+    '626' = @('626p 渲染 → 1080p 输出', '用 DLSS Balanced 放大，较 720p 省显卡，细节会变软。需要 DLSS 文件。')
+    '540' = @('540p 渲染 → 1080p 输出', '用 DLSS Performance 放大，四档中渲染负载最低，远景细节损失较明显。需要 DLSS 文件。')
+}) '主机模式选 Series S 时生效。这一组始终输出 1080p。'
+$pictureX = Add-Choice $play 'Series X 画面' ([ordered]@{
+    '1440' = @('2560 × 1440 输出', '输出 1440p。开启 DLSS 后，由所选 DLSS 档位决定内部渲染分辨率。')
+    '1080to1440' = @('1080p 渲染 → 1440p 输出', '关闭 DLSS 时，从 1080p 渲染再放大到 1440p。开启 DLSS 后，由 DLSS 决定渲染分辨率。')
+    '4k' = @('3840 × 2160 输出', '输出 4K，显卡和显存压力最高。开 DLSS 可以降低内部渲染负载。')
+}) '主机模式选 Series X 时生效。这一组提供 1440p 或 4K 输出。'
+$dlss = Add-Choice $play 'DLSS' ([ordered]@{
+    quality = @('Quality（质量）', '保留较多细节，同时降低渲染负载。Series S 对应 720p 内部渲染。')
+    balanced = @('Balanced（平衡）', '在清晰度和渲染负载之间折中。Series S 对应 626p。')
+    performance = @('Performance（性能）', '进一步降低渲染负载，画面更软。Series S 对应 540p。')
+    dlaa = @('DLAA（原生抗锯齿）', '按输出尺寸渲染，再做抗锯齿。Series S 对应原生 1080p。')
+    off = @('关闭', '使用游戏自带的画面处理。Series S 回到 720p 渲染，启动器同时关闭帧生成。')
+})
+$model = Add-Choice $play 'DLSS 模型' ([ordered]@{
+    '' = @('官方默认', '由已安装的 NVIDIA DLSS 按画质档位选择模型。没有特定画面问题时可先用这项。')
+    k = @('K', 'NVIDIA 用于 DLAA、质量和平衡档的标准模型，偏向画面稳定和细节。')
+    j = @('J', '画面有拖影时可以和 K 对照。J 有时减轻拖影，但细节闪烁可能增加。')
+    m = @('M', 'NVIDIA 为性能档使用的模型，适合在低渲染分辨率下对比细节和速度。')
+    l = @('L', '面向更低输入分辨率的重建模型，可改善细节稳定性，额外占用显卡时间。')
+}) 'DLSS 开启时才使用模型。实际效果也取决于安装的 DLSS 版本。'
+$generation = Add-Choice $play '帧生成' ([ordered]@{
+    '0' = @('关闭', '只显示实际渲染的帧。适合排查过场卡顿、画面缺失或输入延迟。')
+    '2' = @('2×', '每个渲染帧之间插入 1 帧，改善显示流畅度。操作响应仍取决于实际渲染速度。')
+    '3' = @('3×', '每个渲染帧之间插入 2 帧。需要 RTX 50 系列的 DLSS 多帧生成。')
+    '4' = @('4×', '每个渲染帧之间插入 3 帧。需要 RTX 50 系列，建议在原始帧率稳定时尝试。')
+    '5' = @('5×', '每个渲染帧之间插入 4 帧。需要 RTX 50 系列，快速运动时更容易看到插帧瑕疵。')
+    '6' = @('6×', '每个渲染帧之间插入 5 帧。需要 RTX 50 系列，画面流畅度更依赖插帧质量。')
+}) '开启 DLSS 后才能在这个启动器里选择帧生成。'
+$generationType = Add-Choice $play '帧生成类型' ([ordered]@{
+    auto = @('自动', '优先使用显卡支持的 NVIDIA DLSS 帧生成，否则尝试 AMD FSR 3。')
+    dlss = @('NVIDIA DLSS', '使用 NVIDIA 帧生成。RTX 40 支持 2×，RTX 50 可选更高倍率。')
+    fsr = @('AMD FSR 3（2×）', '使用 AMD 的插帧方案，最高 2×。需要在官方工具里安装 AMD FSR 3 文件。')
+}) '开启 DLSS 后才能选择帧生成类型。类型只在帧生成开启时生效。'
+$fps = Add-Choice $play '帧率上限' ([ordered]@{
+    '1000' = @('不限制', '让内核以当前能达到的速度渲染，适合观察实际性能。')
+    '120' = @('120 FPS', '给渲染节奏设定 120 FPS 上限。有余量时适合高刷新率屏幕。')
+    '60' = @('60 FPS', '给渲染节奏设定 60 FPS 上限。实际帧率由场景和硬件决定。')
+    '30' = @('30 FPS（游戏默认节奏）', '沿用游戏的 30 FPS 渲染节奏。能稳定超过 30 时，可用来压低帧率波动。')
+})
+
+$row = Add-Row $play 94
+[void](Add-Label $play '显示与渲染' 0 $row)
+$flags = New-Table $play 2
+$play.SetCellPosition($flags, [Windows.Forms.TableLayoutPanelCellPosition]::new(1, $row))
+$play.SetColumnSpan($flags, 3)
+$flags.AutoScroll = $false
+[void]$flags.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 50))
+[void]$flags.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 50))
+$flagDescriptions = [ordered]@{
+    '无边框全屏' = '填满屏幕，切换窗口更方便。'
+    '顶部 FPS' = '在游戏画面顶部显示帧率。'
+    '统计面板' = '进游戏就显示帧时间、GPU、显存等数据。'
+    '光追（实验）' = '尝试光追光照和反射，负载高，建议先关。'
+}
+$flagIndex = 0
+foreach ($label in $flagDescriptions.Keys) {
+    $column = $flagIndex % 2
+    if ($column -eq 0) { $flagRow = Add-Row $flags 22; $helpRow = Add-Row $flags 23 }
+    $flag = [Windows.Forms.CheckBox]::new()
+    $flag.AutoSize = $true
+    $flag.Text = $label
+    $flag.AccessibleDescription = $flagDescriptions[$label]
+    $flags.Controls.Add($flag, $column, $flagRow)
+    [void](Add-HelpLabel $flags $flagDescriptions[$label] $column $helpRow)
+    $flagIndex++
+}
+$fullscreen, $fpsLine, $panel, $rayTracing = @($flags.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })
+
+$actions = [Windows.Forms.FlowLayoutPanel]::new()
+$actions.Dock = 'Fill'
+$launch = New-Button '启动游戏' 134
+$launch.BackColor = [Drawing.Color]::FromArgb(14, 85, 108)
+$launch.ForeColor = [Drawing.Color]::White
+$launch.FlatStyle = 'Flat'
+$reload = New-Button '读取 F1 设置' 130
+$releases = New-Button '打开官方 Releases' 164
+$actions.Controls.AddRange(@($launch, $reload, $releases))
+$playPage.Controls.Add($actions, 0, 1)
+$form.AcceptButton = $launch
+$actionHelp = [Windows.Forms.ToolTip]::new()
+$actionHelp.SetToolTip($launch, '保存当前配置，并使用所选官方内核启动游戏。')
+$actionHelp.SetToolTip($reload, '把游戏里通过 F1 保存的设置载入启动器。')
+$actionHelp.SetToolTip($releases, '打开官方发布页，可以下载新版本的 victory.exe。')
+$form.Add_Disposed({ $actionHelp.Dispose() })
+
+$guide = New-Table $guideTab 2
+[void]$guide.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 43))
+[void]$guide.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 57))
+$row = Add-Row $guide 47
+[void](Add-Label $guide '游戏窗口聚焦且未连接 XInput 手柄时，键盘模拟 Xbox 手柄。' 0 $row 2)
+$controls = [ordered]@{
+    'W A S D / I J K L'='左摇杆 / 右摇杆'; '方向键'='十字键';
+    'Enter / Backspace'='A / B'; 'X / Y'='X / Y'; 'Q / E'='LB / RB'; 'Z / C'='LT / RT';
+    'F / H'='左摇杆按下 / 右摇杆按下'; 'Esc / Tab'='Menu / View';
+    'F1'='官方设置菜单（方向键选择和调整，Enter 确认）'; 'F3'='统计面板（帧率、GPU、显存等）';
+}
+foreach ($key in $controls.Keys) {
+    $row = Add-Row $guide 34
+    [void](Add-Label $guide $key 0 $row)
+    [void](Add-Label $guide $controls[$key] 1 $row)
+}
+$row = Add-Row $guide 50
+[void](Add-Label $guide 'F1 还可导入或导出存档。启用第三方 MFG Unlocker 后，Backspace 也可打开该模组的菜单。' 0 $row 2)
+
+$tools = New-Table $toolsTab 2
+[void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 180))
+[void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 100))
+$toolList = @(
+    @{Name='预热着色器'; Command='preload'; Note='使用选中的内核预热游戏。耗时较长，可在控制台查看进度。'},
+    @{Name='安装 NVIDIA DLSS'; Command='get-dlss'; Note='从 NVIDIA 下载 DLSS 和帧生成所需文件。'},
+    @{Name='安装 AMD FSR 3'; Command='get-fsr'; Note='下载 AMD FSR 3 帧生成所需文件。'},
+    @{Name='安装 D3D12 运行库'; Command='get-d3d12'; Note='官方内核的 Windows 10 兼容工具。'},
+    @{Name='下载 MFG Unlocker'; Command='get-mfg'; Note='RTX 20/30 的可选第三方模组，下载后可在游戏 F1 中启用。'},
+    @{Name='检查 DLSS 支持'; Command='upscaler-check'; Note='查看本机 DLSS 和帧生成支持情况。'},
+    @{Name='打开日志文件夹'; Command='logs'; Note='查看官方内核生成的日志。'}
+)
+foreach ($tool in $toolList) {
+    $row = Add-Row $tools 48
+    $button = New-Button $tool.Name 162
+    $button.Tag = $tool.Command
+    $tools.Controls.Add($button, 0, $row)
+    [void](Add-Label $tools $tool.Note 1 $row)
+}
+foreach ($page in @($guide, $tools)) {
+    $page.RowCount++
+    [void]$page.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+}
+
+function Save-Paths {
+    $values = @{ engine = $engineBox.Text.Trim(); game = $gameBox.Text.Trim() }
+    Write-SettingsFile $pathsFile (ConvertTo-Json $values)
+}
+
+function Show-Error($ErrorRecord) {
+    $status.Text = $ErrorRecord.Exception.Message
+    [void][Windows.Forms.MessageBox]::Show($form, $status.Text, 'VICTORY-NVIDIA', 'OK', 'Warning')
+}
+
+function Read-Graphics {
+    $values = Get-MenuSettings
+    Set-Choice $console $values.VICTORY_MENU_CONSOLE
+    Set-Choice $pictureS $values.VICTORY_MENU_S_RES
+    Set-Choice $pictureX $values.VICTORY_MENU_RES
+    Set-Choice $dlss $values.VICTORY_MENU_DLSS
+    if ((Get-Choice $console) -eq 'series-s' -and (Get-Choice $dlss) -ne 'off' -and $values.VICTORY_MENU_S_RES -and $modeBySeriesS.ContainsKey($values.VICTORY_MENU_S_RES)) {
+        Set-Choice $dlss $modeBySeriesS[$values.VICTORY_MENU_S_RES]
+    }
+    Set-Choice $model $values.VICTORY_DLSS_PRESET
+    Set-Choice $generation $(if ($values.VICTORY_MENU_FRAMEGEN -eq '1') { '2' } else { $values.VICTORY_MENU_FRAMEGEN })
+    Set-Choice $generationType $values.VICTORY_MENU_FG_TYPE
+    Set-Choice $fps $values.VICTORY_MENU_FPS
+    $fullscreen.Checked = $values.VICTORY_FULLSCREEN -eq '1'
+    $fpsLine.Checked = $values.VICTORY_FPS_LINE -ne '0'
+    $panel.Checked = $values.VICTORY_PANEL -eq '1'
+    $rayTracing.Checked = $values.VICTORY_BVH_BUILDER -eq '1'
+}
+
+function Get-Graphics {
+    $mode = Get-Choice $dlss
+    $count = Get-Choice $generation
+    $type = Get-Choice $generationType
+    if ($mode -eq 'off') { $count = '0' }
+    if ($type -eq 'fsr' -and $count -ne '0') { $count = '2' }
+    return [ordered]@{
+        VICTORY_MENU_CONSOLE = Get-Choice $console
+        VICTORY_MENU_S_RES = Get-Choice $pictureS
+        VICTORY_MENU_RES = Get-Choice $pictureX
+        VICTORY_MENU_DLSS = $mode
+        VICTORY_DLSS_PRESET = Get-Choice $model
+        VICTORY_MENU_FRAMEGEN = $count
+        VICTORY_MENU_FG_TYPE = $type
+        VICTORY_MENU_FPS = Get-Choice $fps
+        VICTORY_FULLSCREEN = $(if ($fullscreen.Checked) { '1' } else { '' })
+        VICTORY_FPS_LINE = $(if ($fpsLine.Checked) { '1' } else { '0' })
+        VICTORY_PANEL = $(if ($panel.Checked) { '1' } else { '0' })
+        VICTORY_BVH_BUILDER = $(if ($rayTracing.Checked) { '1' } else { '' })
+    }
+}
+
+$seriesSByMode = @{ quality = '720'; balanced = '626'; performance = '540'; dlaa = '1080' }
+$modeBySeriesS = @{ '720' = 'quality'; '626' = 'balanced'; '540' = 'performance'; '1080' = 'dlaa' }
+$script:syncing = $false
+function Sync-Choices([bool]$FromPicture) {
+    if ($script:syncing) { return }
+    $script:syncing = $true
+    try {
+        $isSeriesS = (Get-Choice $console) -eq 'series-s'
+        $pictureS.Enabled = $isSeriesS
+        $pictureX.Enabled = !$isSeriesS
+        if ($isSeriesS -and $FromPicture) {
+            $size = Get-Choice $pictureS
+            if ($size -ne '720' -or (Get-Choice $dlss) -ne 'off') { Set-Choice $dlss $modeBySeriesS[$size] }
+        } elseif ($isSeriesS) {
+            $mode = Get-Choice $dlss
+            if ($mode -eq 'off') { Set-Choice $pictureS '720' }
+            else { Set-Choice $pictureS $seriesSByMode[$mode] }
+        }
+        $hasDlss = (Get-Choice $dlss) -ne 'off'
+        $model.Enabled = $hasDlss
+        $generation.Enabled = $hasDlss
+        $generationType.Enabled = $hasDlss
+        if (!$hasDlss) { Set-Choice $generation '0' }
+        elseif ((Get-Choice $generationType) -eq 'fsr' -and (Get-Choice $generation) -ne '0') { Set-Choice $generation '2' }
+    } finally { $script:syncing = $false }
+}
+
+function Pick-File($Field, [bool]$IsEngine) {
+    $dialog = [Windows.Forms.OpenFileDialog]::new()
+    try {
+        $dialog.Title = if ($IsEngine) { '选择官方 Release 内核' } else { '选择游戏目录里的 game_scarlett_master.exe' }
+        $dialog.Filter = if ($IsEngine) { 'VICTORY-NVIDIA 内核 (victory.exe)|victory.exe|Windows 程序 (*.exe)|*.exe' } else { '游戏程序 (game_scarlett_master.exe)|game_scarlett_master.exe' }
+        if (Test-Path -LiteralPath $Field.Text -PathType Container) { $dialog.InitialDirectory = $Field.Text }
+        elseif (Test-Path -LiteralPath $Field.Text -PathType Leaf) { $dialog.InitialDirectory = Split-Path -Parent $Field.Text }
+        if ($dialog.ShowDialog($form) -ne 'OK') { return }
+        if ($IsEngine) { $Field.Text = Resolve-Engine $dialog.FileName }
+        else { $Field.Text = Split-Path -Parent (Resolve-Game $dialog.FileName) }
+        Save-Paths
+        $status.Text = '路径已保存。'
+    } finally { $dialog.Dispose() }
+}
+
+$engineBrowse.Add_Click({ try { Pick-File $engineBox $true } catch { Show-Error $_ } })
+$gameBrowse.Add_Click({ try { Pick-File $gameBox $false } catch { Show-Error $_ } })
+$releases.Add_Click({ try { [void][Diagnostics.Process]::Start($releasePage) } catch { Show-Error $_ } })
+$reload.Add_Click({ try {
+    $script:syncing = $true
+    try { Read-Graphics } finally { $script:syncing = $false }
+    Sync-Choices $false
+    $status.Text = '已读取官方 F1 设置。'
+} catch { Show-Error $_ } })
+$launch.Add_Click({ try {
+    $engine = Resolve-Engine $engineBox.Text.Trim()
+    $game = Resolve-Game $gameBox.Text.Trim()
+    Save-Paths
+    Set-MenuSettings (Get-Graphics)
+    Start-Engine $engine @('play', $game)
+    $status.Text = '已启动官方内核。需要调整时可按 F1。'
+} catch { Show-Error $_ } })
+
+foreach ($button in $tools.Controls) {
+    if ($button -isnot [Windows.Forms.Button]) { continue }
+    $button.Add_Click({ param($sender, $eventArgs)
+        try {
+            $command = [string]$sender.Tag
+            if ($command -eq 'logs') {
+                $folder = Join-Path $engineHome 'logs'
+                if (!(Test-Path -LiteralPath $folder -PathType Container)) { throw '官方内核运行后会生成日志文件夹。' }
+                [void][Diagnostics.Process]::Start('explorer.exe', ('"' + [IO.Path]::GetFullPath($folder) + '"'))
+                return
+            }
+            $engine = Resolve-Engine $engineBox.Text.Trim()
+            $arguments = @($command)
+            if ($command -eq 'preload') { $arguments += Split-Path -Parent (Resolve-Game $gameBox.Text.Trim()) }
+            if ($command -eq 'upscaler-check') {
+                # Keep the result visible after the one-shot diagnostic exits.
+                $quotedEngine = "'" + $engine.Replace("'", "''") + "'"
+                Start-Process powershell.exe -ArgumentList @('-NoProfile', '-NoExit', '-Command', "& $quotedEngine upscaler-check --device") -WorkingDirectory (Split-Path -Parent $engine)
+            } else { Start-Engine $engine $arguments }
+            $status.Text = "$($sender.Text)已启动，进度显示在官方内核的控制台。"
+        } catch { Show-Error $_ }
+    })
+}
+
+$savedPaths = if (Test-Path -LiteralPath $pathsFile -PathType Leaf) {
+    try { Get-Content -LiteralPath $pathsFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $status.Text = '路径设置读取失败，可重新选择。' }
+}
+$engineBox.Text = if ($savedPaths.engine) { $savedPaths.engine } elseif (Test-Path -LiteralPath $backupEngine -PathType Leaf) { $backupEngine }
+$gameBox.Text = if ($savedPaths.game) { $savedPaths.game } elseif (Test-Path -LiteralPath (Join-Path $backupGame 'game_scarlett_master.exe') -PathType Leaf) { $backupGame }
+Read-Graphics
+Sync-Choices $false
+$console.Add_SelectedIndexChanged({ Sync-Choices $false })
+$dlss.Add_SelectedIndexChanged({ Sync-Choices $false })
+$pictureS.Add_SelectedIndexChanged({ Sync-Choices $true })
+$generation.Add_SelectedIndexChanged({ Sync-Choices $false })
+$generationType.Add_SelectedIndexChanged({ Sync-Choices $false })
+
+try {
+    if ($Check) {
+        $engine = Resolve-Engine $engineBox.Text.Trim()
+        $game = Resolve-Game $gameBox.Text.Trim()
+        & $engine play $game --help | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw '官方内核的 play 参数检查失败。' }
+        Write-Output "Engine: $engine"
+        Write-Output "Game: $game"
+    } else { [void]$form.ShowDialog() }
+} finally { $form.Dispose() }
