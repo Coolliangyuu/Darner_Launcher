@@ -112,7 +112,7 @@ function Start-Engine([string]$Engine, [string[]]$Arguments) {
 }
 
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'Darner 启动器 v1.3.0'
+$form.Text = 'Darner 启动器 v1.3.1'
 $form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
 $form.AutoScaleMode = 'Dpi'
 $form.StartPosition = 'CenterScreen'
@@ -571,7 +571,7 @@ function Refresh-EngineFeatures {
     $prefix = if ($isDarner) { 'DARNER_' } else { 'VICTORY_' }
     $customPrompts = !$isDarner -and $image.Contains('VICTORY_PROMPTS=playstation selected')
     $legacyPrompts = !$isDarner -and $image.Contains('VICTORY_PROMPTS') -and !$customPrompts -and !$image.Contains('CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off')
-    $nativePrompts = $isDarner -and $image.Contains('DARNER_PROMPTS=auto:')
+    $nativePrompts = $isDarner -and $image.Contains('DARNER_PROMPTS') -and $image.Contains('the title loads the icon movie with PlayStation symbols')
     $outputMenu = $isDarner -and $image.Contains('DARNER_MENU_S_OUT')
     $script:engineFeatures = @{
         Darner = $isDarner
