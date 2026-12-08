@@ -2,15 +2,27 @@
 >
 > **This project contains the launcher only.** Supply your own game files and Darner or VIctory-NVIDIA engine.
 
-# Darner
+# Darner_Launcher
 
-[English](#english) · [简体中文](#简体中文) · [下载与历史版本 / Downloads and releases](../../releases)
+[English](#english) · [简体中文](#简体中文) · [下载与历史版本 / Downloads and releases](https://github.com/Coolliangyuu/Darner_Launcher/releases)
+
+## 软件截图 / Screenshots
+
+![Darner Launcher 简体中文界面](docs/darner-launcher-zh-CN.png)
+
+<details>
+<summary>English interface</summary>
+
+![Darner Launcher English interface](docs/darner-launcher-en-US.png)
+
+</details>
+
 
 ## 简体中文
 
-Darner 的第三方 Windows x64 图形启动器，兼容旧版 VIctory-NVIDIA。支持切换内核、保存游戏路径、调整画面与帧生成，以及查看键鼠和手柄操作指南。内核自带工具会随其版本开放。支持的 Darner 版本可查询、应用和撤销 NVIDIA 着色器堆设置。
+Darner_Launcher 是 Coolliangyuu 维护的第三方 Windows x64 启动器，兼容 Darner 和旧版 VIctory-NVIDIA。Darner 内核由 TrustNo1/Darner 上游项目维护。支持切换内核、保存游戏路径、调整画面与帧生成，以及查看键鼠和手柄操作指南。内核自带工具会随其版本开放。支持的 Darner 版本可查询、应用和撤销 NVIDIA 着色器堆设置。
 
-1. 在 Releases 下载最新的 `Darner-Launcher-v1.5.0.exe`，放到可写的目录里打开。
+1. 在 Releases 下载最新的 `Darner-Launcher-v1.5.1.exe`，放到可写的目录里打开。
 2. 在「选择内核」选中自行准备的 `darner.exe` 或旧版 `victory.exe`。
 3. 选择游戏文件夹或其中的 `game_scarlett_master.exe`，然后启动。
 
@@ -20,9 +32,9 @@ Darner 的第三方 Windows x64 图形启动器，兼容旧版 VIctory-NVIDIA。
 
 ## English
 
-A third-party Windows x64 launcher for Darner, with support for classic VIctory-NVIDIA engines. Switch engines, save game paths, configure graphics and frame generation, and look up keyboard and controller controls. Engine tools become available as supported by the selected executable. Supported Darner builds can query, apply or remove the NVIDIA shader heap profile.
+Darner_Launcher is an independent Windows x64 launcher maintained by Coolliangyuu. It supports the Darner engine maintained by TrustNo1/Darner and classic VIctory-NVIDIA engines. Switch engines, save game paths, configure graphics and frame generation, and look up keyboard and controller controls. Engine tools become available as supported by the selected executable. Supported Darner builds can query, apply or remove the NVIDIA shader heap profile.
 
-1. Download `Darner-Launcher-v1.5.0.exe` from Releases and open it from a writable folder.
+1. Download `Darner-Launcher-v1.5.1.exe` from Releases and open it from a writable folder.
 2. Select your own `darner.exe` or classic `victory.exe`.
 3. Select your game folder or `game_scarlett_master.exe`, then launch.
 

@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Darner Launcher")]
 [assembly: AssemblyDescription("Windows launcher for Darner and VIctory-NVIDIA")]
 [assembly: AssemblyProduct("Darner Launcher")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.5.1.0")]
+[assembly: AssemblyFileVersion("1.5.1.0")]
 
 internal static class Program
 {

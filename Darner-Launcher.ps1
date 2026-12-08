@@ -170,7 +170,7 @@ function Invoke-EngineCommand([string]$Engine, [string[]]$Arguments, [int]$Timeo
 }
 
 $form = [Windows.Forms.Form]::new()
-$form.Text = $(Get-LauncherText 'Darner 启动器 v1.5.0' 'Darner Launcher v1.5.0')
+$form.Text = $(Get-LauncherText 'Darner 启动器 v1.5.1' 'Darner Launcher v1.5.1')
 $form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
 $form.AutoScaleMode = 'Dpi'
 $form.StartPosition = 'CenterScreen'
@@ -295,7 +295,7 @@ function Add-Tab($Tabs, [string]$Text) {
 $shell = New-Table $form 1
 $shell.Padding = [Windows.Forms.Padding]::new(14, 8, 14, 8)
 $row = Add-Row $shell 44
-$heading = Add-Label $shell 'Darner' 0 $row
+$heading = Add-Label $shell 'Darner Launcher' 0 $row
 $heading.Font = [Drawing.Font]::new('Segoe UI Semibold', 19)
 $shell.RowCount++
 [void]$shell.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
@@ -329,7 +329,7 @@ $play.AutoSizeMode = 'GrowAndShrink'
 [void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 42))
 [void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 58))
 [void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 124))
-$engineBrowse = New-Button $(Get-LauncherText '选择内核…' 'Browse engine…')
+$engineBrowse = New-Button $(Get-LauncherText '选择内核…' 'Browse…')
 $engineBox = Add-Field $play $(Get-LauncherText '内核 EXE' 'Engine EXE') $(Get-LauncherText '支持 darner.exe、带版本号的测试版 EXE 和旧版 victory.exe。' 'Supports darner.exe, versioned Darner test builds and classic victory.exe.') $engineBrowse
 $gameBrowse = New-Button $(Get-LauncherText '选择游戏…' 'Browse game…')
 $gameBox = Add-Field $play $(Get-LauncherText '游戏路径' 'Game path') $(Get-LauncherText '可以填游戏文件夹，或选择里面的 game_scarlett_master.exe。' 'Select the game folder or game_scarlett_master.exe inside it.') $gameBrowse
@@ -459,7 +459,7 @@ $languageButton.Add_Click({
     try {
         $target = if ($script:useEnglish) { 'zh-CN' } else { 'en-US' }
         Write-SettingsFile $languagePath $target
-        [void][Windows.Forms.MessageBox]::Show($form, $(Get-LauncherText '重新打开启动器后将使用英文。' 'Reopen the launcher to switch to Simplified Chinese.'), 'Darner', 'OK', 'Information')
+        [void][Windows.Forms.MessageBox]::Show($form, $(Get-LauncherText '重新打开启动器后将使用英文。' 'Reopen the launcher to switch to Simplified Chinese.'), 'Darner Launcher', 'OK', 'Information')
     } catch { Show-Error $_ }
 })
 $form.AcceptButton = $launch
@@ -1065,7 +1065,7 @@ foreach ($button in $tools.Controls) {
 $savedPaths = if (Test-Path -LiteralPath $pathsFile -PathType Leaf) {
     try { Get-Content -LiteralPath $pathsFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $status.Text = $(Get-LauncherText '路径设置读取失败，可重新选择。' 'Could not read the saved paths. Select them again.') }
 }
-$engineBox.Text = if ($savedPaths.engine) { $savedPaths.engine } elseif (Test-Path -LiteralPath $backupEngine -PathType Leaf) { $backupEngine }
+$engineBox.Text = if ($savedPaths.engine) { $savedPaths.engine } elseif ($backupEngine -and (Test-Path -LiteralPath $backupEngine -PathType Leaf)) { $backupEngine }
 $gameBox.Text = if ($savedPaths.game) { $savedPaths.game } elseif (Test-Path -LiteralPath (Join-Path $backupGame 'game_scarlett_master.exe') -PathType Leaf) { $backupGame }
 Update-SelectedEngine $true
 $console.Add_SelectedIndexChanged({ Sync-Choices $false })
