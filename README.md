@@ -2,16 +2,16 @@
 >
 > This project contains the launcher only. Supply your own game files and Darner or VIctory-NVIDIA engine.
 
-# VIctory-NVIDIA Launcher v1.1.0 · 同步上游设置 / Updated engine settings
+# VIctory-NVIDIA Launcher v1.1.1 · 手柄提示设置 / Controller prompts
 
 ## 简体中文
 
-适配上游 11.29.01 的输入与渲染选项，提供帧率瓶颈面板入口、键鼠设置、模组位置及相应操作说明。
+补充受支持内核的手柄按键提示切换，保留键鼠和手柄操作指南。
 
 从 Assets 下载启动器 EXE。双击运行后选择内核和游戏路径。该版本的源码见同一发布中的 Source code (zip) 或 Source code (tar.gz)。
 
 ## English
 
-Adds launcher support for upstream 11.29.01 input and rendering options, including the FPS bottleneck overlay, mouse and keyboard settings, and the mods directory.
+Adds controller button prompt selection for supported engines and keeps the keyboard and controller controls guide.
 
 Download the launcher EXE from Assets, open it, and select the engine and game path. Use Source code (zip) or Source code (tar.gz) on this release for the matching source.

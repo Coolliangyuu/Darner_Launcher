@@ -303,6 +303,7 @@ $flagDescriptions = [ordered]@{
     '鼠标和键盘' = '鼠标控制视角，关闭后可使用手柄。'
     '车辆视角回正' = '驾驶时自动把镜头转回车后。'
     '帧率瓶颈面板' = '进游戏显示瓶颈提示，按 F2 可切换。'
+    '显示手柄图标' = '用游戏的 Xbox 按键图标显示操作提示。'
 }
 $flagIndex = 0
 foreach ($label in $flagDescriptions.Keys) {
@@ -316,7 +317,7 @@ foreach ($label in $flagDescriptions.Keys) {
     [void](Add-HelpLabel $flags $flagDescriptions[$label] $column $helpRow)
     $flagIndex++
 }
-$fullscreen, $fpsLine, $panel, $rayTracing, $mouseKeyboard, $vehicleCenter, $advisor = @($flags.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })
+$fullscreen, $fpsLine, $panel, $rayTracing, $mouseKeyboard, $vehicleCenter, $advisor, $padPrompts = @($flags.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })
 
 $actions = [Windows.Forms.FlowLayoutPanel]::new()
 $actions.Dock = 'Fill'
@@ -377,7 +378,7 @@ $padControls = [ordered]@{
     'F / H'='左摇杆按下 / 右摇杆按下'; 'Esc / Tab'='Menu / View';
     'F1 / F2 / F3'='官方设置 / 新版帧率瓶颈提示 / 统计面板';
 }
-Add-InputGuide $padTab '切回手柄时关闭键鼠模式。新版支持 XInput、部分 Sony 和通用 USB/HID 手柄。下表为旧内核的键盘模拟。' $padControls 'F1 还可导入或导出存档。开启 MFG Unlocker 后，Backspace 可打开模组菜单。'
+Add-InputGuide $padTab '切回手柄时关闭键鼠模式。勾选「显示手柄图标」可恢复 Xbox 提示。下表也适用于新版的键盘提示图标。' $padControls '新版支持 XInput、部分 Sony 和通用 USB/HID 手柄。F1 还可导入或导出存档。'
 
 $tools = New-Table $toolsTab 2
 [void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 180))
@@ -442,11 +443,13 @@ function Refresh-EngineFeatures {
         Advisor = $image.Contains('WHAT LIMITS FPS')
         Mods = $image.Contains('(victory\mods)')
         Fsr4 = $image.Contains('FSR 4 (EXPERIMENTAL)')
+        PromptIcons = $image.Contains('VICTORY_PROMPTS')
     }
     if (!$key -or $image.Length) { $script:engineProbeKey = $key }
     $mouseKeyboard.Enabled = $script:engineFeatures.MouseKeyboard
     $vehicleCenter.Enabled = $script:engineFeatures.VehicleCenter
     $advisor.Enabled = $script:engineFeatures.Advisor
+    $padPrompts.Enabled = $script:engineFeatures.PromptIcons
     $toolButtons['bindings'].Enabled = $script:engineFeatures.MouseKeyboard
     $toolButtons['mods'].Enabled = $script:engineFeatures.Mods
     $inputTabs.SelectedTab = if ($script:engineFeatures.MouseKeyboard) { $mouseTab } else { $padTab }
@@ -490,6 +493,7 @@ function Read-Graphics {
     $mouseKeyboard.Checked = $values.VICTORY_MNK -eq '1'
     $vehicleCenter.Checked = $values.VICTORY_VEHICLE_AUTO_CENTER -eq '1'
     $advisor.Checked = $values.VICTORY_ADVISOR -eq '1'
+    $padPrompts.Checked = if ($values.VICTORY_PROMPTS) { $values.VICTORY_PROMPTS -eq 'gamepad' } else { !$mouseKeyboard.Checked }
 }
 
 function Get-Graphics {
@@ -515,6 +519,7 @@ function Get-Graphics {
     if ($script:engineFeatures.MouseKeyboard) { $values.VICTORY_MNK = $(if ($mouseKeyboard.Checked) { '1' } else { '' }) }
     if ($script:engineFeatures.VehicleCenter) { $values.VICTORY_VEHICLE_AUTO_CENTER = $(if ($vehicleCenter.Checked) { '1' } else { '' }) }
     if ($script:engineFeatures.Advisor) { $values.VICTORY_ADVISOR = $(if ($advisor.Checked) { '1' } else { '0' }) }
+    if ($script:engineFeatures.PromptIcons) { $values.VICTORY_PROMPTS = $(if ($padPrompts.Checked) { 'gamepad' } else { 'keys' }) }
     return $values
 }
 
