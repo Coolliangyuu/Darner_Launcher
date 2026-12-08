@@ -2,16 +2,16 @@
 >
 > This project contains the launcher only. Supply your own game files and Darner or VIctory-NVIDIA engine.
 
-# VIctory-NVIDIA Launcher v1.1.1 · 手柄提示设置 / Controller prompts
+# VIctory-NVIDIA Launcher v1.2.0 · PlayStation 图标选择 / PlayStation button prompts
 
 ## 简体中文
 
-补充受支持内核的手柄按键提示切换，保留键鼠和手柄操作指南。
+在支持的内核上提供 PlayStation 图标选择，并按内核能力显示可用的按键选项。旧版和官方内核仍可通过文件选择器切换。
 
 从 Assets 下载启动器 EXE。双击运行后选择内核和游戏路径。该版本的源码见同一发布中的 Source code (zip) 或 Source code (tar.gz)。
 
 ## English
 
-Adds controller button prompt selection for supported engines and keeps the keyboard and controller controls guide.
+Adds a PlayStation icon choice on compatible engines and adapts the available button prompt options to the chosen executable.
 
 Download the launcher EXE from Assets, open it, and select the engine and game path. Use Source code (zip) or Source code (tar.gz) on this release for the matching source.

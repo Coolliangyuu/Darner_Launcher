@@ -71,7 +71,7 @@ function Start-Engine([string]$Engine, [string[]]$Arguments) {
 }
 
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'VICTORY-NVIDIA 启动器'
+$form.Text = 'VICTORY-NVIDIA 启动器 v1.2.0'
 $form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
 $form.AutoScaleMode = 'Dpi'
 $form.StartPosition = 'CenterScreen'
@@ -143,7 +143,7 @@ function Add-Choice($Table, [string]$Label, [System.Collections.Specialized.Orde
     $box.AccessibleName = $Label
     $detail = Add-HelpLabel $Table '' 2 $row 2
     $box.Tag = @{ AllOptions = $Choices; Options = $Choices; Detail = $detail; DisabledHelp = $DisabledHelp }
-    foreach ($option in $Choices.Values) { [void]$box.Items.Add($option[0]) }
+    foreach ($option in $Choices.get_Values()) { [void]$box.Items.Add($option[0]) }
     $Table.Controls.Add($box, 1, $row)
     $box.Add_SelectedIndexChanged({ param($sender) Update-ChoiceHelp $sender })
     $box.Add_EnabledChanged({ param($sender) Update-ChoiceHelp $sender })
@@ -157,22 +157,22 @@ function Set-Choice($Box, [string]$Value) {
 }
 
 function Get-Choice($Box) {
-    if ($Box.SelectedIndex -ge 0) { return @($Box.Tag.Options.Keys)[$Box.SelectedIndex] }
+    if ($Box.SelectedIndex -ge 0) { return @($Box.Tag.Options.get_Keys())[$Box.SelectedIndex] }
     return ''
 }
 
 function Set-AvailableChoices($Box, [string[]]$Unavailable) {
     $choices = [ordered]@{}
-    foreach ($key in $Box.Tag.AllOptions.Keys) {
+    foreach ($key in $Box.Tag.AllOptions.get_Keys()) {
         if ($key -notin $Unavailable) { $choices[$key] = $Box.Tag.AllOptions[$key] }
     }
-    if (($choices.Keys -join '|') -eq ($Box.Tag.Options.Keys -join '|')) { return }
+    if (($choices.get_Keys() -join '|') -eq ($Box.Tag.Options.get_Keys() -join '|')) { return }
     $selected = Get-Choice $Box
     $Box.BeginUpdate()
     try {
         $Box.Items.Clear()
         $Box.Tag.Options = $choices
-        foreach ($option in $choices.Values) { [void]$Box.Items.Add($option[0]) }
+        foreach ($option in $choices.get_Values()) { [void]$Box.Items.Add($option[0]) }
         Set-Choice $Box $selected
     } finally { $Box.EndUpdate() }
 }
@@ -286,8 +286,26 @@ $fps = Add-Choice $play '渲染帧率上限' ([ordered]@{
     '60' = @('60 FPS', '给渲染节奏设定 60 FPS 上限。实际帧率由场景和硬件决定。')
     '30' = @('30 FPS（游戏默认节奏）', '沿用游戏的 30 FPS 渲染节奏。能稳定超过 30 时，可用来压低帧率波动。')
 })
+$promptStyle = Add-Choice $play '按键图标' ([ordered]@{
+    auto = @('跟随输入设置', '按内核的默认规则显示按键图标。')
+    gamepad = @('Xbox（A B X Y）', '使用游戏原有的 Xbox 按键图标。')
+    playstation = @('PlayStation（× ○ □ △）', '显示 PlayStation 按键图标，手柄输入方式由 F1 的 CONTROLS 管理。')
+    keys = @('键盘图标', '显示内核内置键盘映射的操作提示。')
+}) '所选内核会按输入设置显示图标。PlayStation 图标需选择支持它的内核。'
 
-$row = Add-Row $play 142
+$flagDescriptions = [ordered]@{
+    '鼠标和键盘' = '鼠标控制视角，关闭后可使用手柄。'
+    '无边框全屏' = '填满屏幕，切换窗口更方便。'
+    '车辆视角回正' = '驾驶时自动把镜头转回车后。'
+    '帧率瓶颈面板' = '进游戏显示瓶颈提示，按 F2 可切换。'
+    '顶部 FPS' = '在游戏画面顶部显示帧率。'
+    '统计面板' = '进游戏就显示帧时间、GPU、显存等数据。'
+    '光追' = '启用光追光照和反射。性能随显卡、场景变化。'
+}
+$checkHeight = 22
+$descriptionHeight = 23
+$flagRows = [Math]::Ceiling($flagDescriptions.Count / 2)
+$row = Add-Row $play (($checkHeight + $descriptionHeight) * $flagRows + 6)
 [void](Add-Label $play '显示与渲染' 0 $row)
 $flags = New-Table $play 2
 $play.SetCellPosition($flags, [Windows.Forms.TableLayoutPanelCellPosition]::new(1, $row))
@@ -295,29 +313,30 @@ $play.SetColumnSpan($flags, 3)
 $flags.AutoScroll = $false
 [void]$flags.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 50))
 [void]$flags.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 50))
-$flagDescriptions = [ordered]@{
-    '无边框全屏' = '填满屏幕，切换窗口更方便。'
-    '顶部 FPS' = '在游戏画面顶部显示帧率。'
-    '统计面板' = '进游戏就显示帧时间、GPU、显存等数据。'
-    '光追' = '启用光追光照和反射。性能随显卡、场景变化。'
-    '鼠标和键盘' = '鼠标控制视角，关闭后可使用手柄。'
-    '车辆视角回正' = '驾驶时自动把镜头转回车后。'
-    '帧率瓶颈面板' = '进游戏显示瓶颈提示，按 F2 可切换。'
-    '显示手柄图标' = '用游戏的 Xbox 按键图标显示操作提示。'
-}
+$flagControls = @{}
 $flagIndex = 0
 foreach ($label in $flagDescriptions.Keys) {
     $column = $flagIndex % 2
-    if ($column -eq 0) { $flagRow = Add-Row $flags 22; $helpRow = Add-Row $flags 23 }
+    if ($column -eq 0) {
+        $flagRow = Add-Row $flags $checkHeight
+        $helpRow = Add-Row $flags $descriptionHeight
+    }
     $flag = [Windows.Forms.CheckBox]::new()
     $flag.AutoSize = $true
     $flag.Text = $label
+    $flagControls[$label] = $flag
     $flag.AccessibleDescription = $flagDescriptions[$label]
     $flags.Controls.Add($flag, $column, $flagRow)
     [void](Add-HelpLabel $flags $flagDescriptions[$label] $column $helpRow)
     $flagIndex++
 }
-$fullscreen, $fpsLine, $panel, $rayTracing, $mouseKeyboard, $vehicleCenter, $advisor, $padPrompts = @($flags.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })
+$mouseKeyboard = $flagControls['鼠标和键盘']
+$vehicleCenter = $flagControls['车辆视角回正']
+$advisor = $flagControls['帧率瓶颈面板']
+$fullscreen = $flagControls['无边框全屏']
+$fpsLine = $flagControls['顶部 FPS']
+$panel = $flagControls['统计面板']
+$rayTracing = $flagControls['光追']
 
 $actions = [Windows.Forms.FlowLayoutPanel]::new()
 $actions.Dock = 'Fill'
@@ -378,7 +397,7 @@ $padControls = [ordered]@{
     'F / H'='左摇杆按下 / 右摇杆按下'; 'Esc / Tab'='Menu / View';
     'F1 / F2 / F3'='官方设置 / 新版帧率瓶颈提示 / 统计面板';
 }
-Add-InputGuide $padTab '切回手柄时关闭键鼠模式。勾选「显示手柄图标」可恢复 Xbox 提示。下表也适用于新版的键盘提示图标。' $padControls '新版支持 XInput、部分 Sony 和通用 USB/HID 手柄。F1 还可导入或导出存档。'
+Add-InputGuide $padTab '切回手柄时关闭键鼠模式。在启动页的「按键图标」选择 Xbox 或 PlayStation，选项由所选内核决定。' $padControls 'PlayStation 对照为 A ↔ ×、B ↔ ○、X ↔ □、Y ↔ △。按住一类的动画提示可能沿用游戏原有图标。'
 
 $tools = New-Table $toolsTab 2
 [void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 180))
@@ -434,6 +453,8 @@ function Refresh-EngineFeatures {
         catch { $script:engineProbeKey = $null }
     }
     # The upstream EXE may be renamed. Detect the actual menu capabilities without launching it.
+    $playStationPrompts = $image.Contains('VICTORY_PROMPTS=playstation selected')
+    $legacyPrompts = $image.Contains('VICTORY_PROMPTS') -and !$playStationPrompts -and !$image.Contains('CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off')
     $script:engineFeatures = @{
         SeriesSDlaa = $image.Contains('1920X1080 (DLAA)')
         UltraPerformance = $image.Contains('640X360 (FASTEST)')
@@ -443,13 +464,13 @@ function Refresh-EngineFeatures {
         Advisor = $image.Contains('WHAT LIMITS FPS')
         Mods = $image.Contains('(victory\mods)')
         Fsr4 = $image.Contains('FSR 4 (EXPERIMENTAL)')
-        PromptIcons = $image.Contains('VICTORY_PROMPTS')
+        LegacyPrompts = $legacyPrompts
+        PlayStationPrompts = $playStationPrompts
     }
     if (!$key -or $image.Length) { $script:engineProbeKey = $key }
     $mouseKeyboard.Enabled = $script:engineFeatures.MouseKeyboard
     $vehicleCenter.Enabled = $script:engineFeatures.VehicleCenter
     $advisor.Enabled = $script:engineFeatures.Advisor
-    $padPrompts.Enabled = $script:engineFeatures.PromptIcons
     $toolButtons['bindings'].Enabled = $script:engineFeatures.MouseKeyboard
     $toolButtons['mods'].Enabled = $script:engineFeatures.Mods
     $inputTabs.SelectedTab = if ($script:engineFeatures.MouseKeyboard) { $mouseTab } else { $padTab }
@@ -470,6 +491,14 @@ function Set-EngineChoices([bool]$IsSeriesS) {
     Set-AvailableChoices $dlss $dlssOmissions
     Set-AvailableChoices $model $(if (!$script:engineFeatures.AutoModel) { 'auto' })
     Set-AvailableChoices $generationType $(if (!$script:engineFeatures.Fsr4) { 'fsr4' })
+    $promptOmissions = @(
+        if ($script:engineFeatures.LegacyPrompts) { 'auto' }
+        if (!$script:engineFeatures.PlayStationPrompts) { 'playstation' }
+        if (!$script:engineFeatures.LegacyPrompts) { 'keys' }
+        if (!$script:engineFeatures.LegacyPrompts -and !$script:engineFeatures.PlayStationPrompts) { 'gamepad' }
+    )
+    Set-AvailableChoices $promptStyle $promptOmissions
+    $promptStyle.Enabled = $script:engineFeatures.LegacyPrompts -or $script:engineFeatures.PlayStationPrompts
 }
 
 function Read-Graphics {
@@ -493,7 +522,10 @@ function Read-Graphics {
     $mouseKeyboard.Checked = $values.VICTORY_MNK -eq '1'
     $vehicleCenter.Checked = $values.VICTORY_VEHICLE_AUTO_CENTER -eq '1'
     $advisor.Checked = $values.VICTORY_ADVISOR -eq '1'
-    $padPrompts.Checked = if ($values.VICTORY_PROMPTS) { $values.VICTORY_PROMPTS -eq 'gamepad' } else { !$mouseKeyboard.Checked }
+    $style = if ($values.VICTORY_PROMPTS) { $values.VICTORY_PROMPTS }
+    elseif ($script:engineFeatures.LegacyPrompts) { if ($mouseKeyboard.Checked) { 'keys' } else { 'gamepad' } }
+    else { 'auto' }
+    Set-Choice $promptStyle $style
 }
 
 function Get-Graphics {
@@ -519,7 +551,10 @@ function Get-Graphics {
     if ($script:engineFeatures.MouseKeyboard) { $values.VICTORY_MNK = $(if ($mouseKeyboard.Checked) { '1' } else { '' }) }
     if ($script:engineFeatures.VehicleCenter) { $values.VICTORY_VEHICLE_AUTO_CENTER = $(if ($vehicleCenter.Checked) { '1' } else { '' }) }
     if ($script:engineFeatures.Advisor) { $values.VICTORY_ADVISOR = $(if ($advisor.Checked) { '1' } else { '0' }) }
-    if ($script:engineFeatures.PromptIcons) { $values.VICTORY_PROMPTS = $(if ($padPrompts.Checked) { 'gamepad' } else { 'keys' }) }
+    if ($script:engineFeatures.LegacyPrompts -or $script:engineFeatures.PlayStationPrompts) {
+        $style = Get-Choice $promptStyle
+        $values.VICTORY_PROMPTS = if ($style -eq 'auto') { '' } else { $style }
+    }
     return $values
 }
 

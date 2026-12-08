@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("VICTORY-NVIDIA Launcher")]
 [assembly: AssemblyDescription("Windows launcher for VIctory-NVIDIA releases")]
 [assembly: AssemblyProduct("VICTORY-NVIDIA Launcher")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 internal static class Program
 {
