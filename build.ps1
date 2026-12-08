@@ -3,10 +3,10 @@ $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $automation = [Reflection.Assembly]::Load('System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35').Location
 $hostSource = Join-Path $PSScriptRoot 'launcher-host\Program.cs'
-$scriptSource = Join-Path $PSScriptRoot 'VICTORY-NVIDIA-Launcher.ps1'
+$scriptSource = Join-Path $PSScriptRoot 'Darner-Launcher.ps1'
 $buildFolder = Join-Path $PSScriptRoot 'build'
 [void][IO.Directory]::CreateDirectory($buildFolder)
-$output = Join-Path $buildFolder 'VICTORY-NVIDIA-Launcher.exe'
+$output = Join-Path $buildFolder 'Darner-Launcher.exe'
 
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ `
     "/reference:$automation" /reference:System.Windows.Forms.dll `

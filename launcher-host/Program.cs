@@ -5,11 +5,11 @@ using System.Management.Automation.Runspaces;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("VICTORY-NVIDIA Launcher")]
-[assembly: AssemblyDescription("Windows launcher for VIctory-NVIDIA releases")]
-[assembly: AssemblyProduct("VICTORY-NVIDIA Launcher")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyTitle("Darner Launcher")]
+[assembly: AssemblyDescription("Windows launcher for Darner and VIctory-NVIDIA")]
+[assembly: AssemblyProduct("Darner Launcher")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 internal static class Program
 {
@@ -58,7 +58,7 @@ internal static class Program
             if (check)
                 Console.Error.WriteLine(error);
             else
-                MessageBox.Show(error.Message, "VICTORY-NVIDIA Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(error.Message, "Darner Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

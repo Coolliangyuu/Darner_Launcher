@@ -9,18 +9,19 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 
-$releasePage = 'https://github.com/trustno1-coder/VIctory-NVIDIA/releases'
-$backupEngine = if ($DefaultEngine) { $DefaultEngine } else { Join-Path $LauncherRoot 'victory.exe' }
+$releasePage = 'https://codefloe.com/TrustNo1/Darner/releases'
+$fluxerPage = 'https://fluxer.gg/tvbi7U5D'
+$backupEngine = @('darner.exe', 'victory.exe' | ForEach-Object { Join-Path $LauncherRoot $_ }) |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (!$backupEngine) { $backupEngine = $DefaultEngine }
 $backupGame = if ($DefaultGame) { $DefaultGame } else { $LauncherRoot }
 $pathsFile = Join-Path $LauncherRoot 'VICTORY-NVIDIA-Launcher.settings.json'
-$engineHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
-$menuFile = Join-Path $engineHome 'victory-settings.txt'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 function Write-SettingsFile([string]$Path, [string]$Content) {
     $parent = Split-Path -Parent $Path
     [void][IO.Directory]::CreateDirectory($parent)
-    $staged = Join-Path $parent ('.victory-launcher-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $staged = Join-Path $parent ('.darner-launcher-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
         [IO.File]::WriteAllText($staged, $Content, $utf8)
         if ([IO.File]::Exists($Path)) { [IO.File]::Replace($staged, $Path, [NullString]::Value) }
@@ -30,29 +31,69 @@ function Write-SettingsFile([string]$Path, [string]$Content) {
     }
 }
 
-function Get-MenuSettings {
+function Get-EngineProfile {
+    $legacyHome = Join-Path $env:LOCALAPPDATA 'victory'
+    if (!$script:engineFeatures.Darner) {
+        if ($env:VICTORY_HOME) { $legacyHome = $env:VICTORY_HOME }
+        $file = Join-Path $legacyHome 'victory-settings.txt'
+        return @{ Home = $legacyHome; Read = $file; Write = $file; Prefix = 'VICTORY_' }
+    }
+
+    $profileHome = Join-Path $env:LOCALAPPDATA 'darner'
+    $pendingHome = $null
+    $override = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { $env:VICTORY_HOME }
+    if ($override) { $profileHome = $override }
+    elseif ($script:engineFeatures.Folders) {
+        $foldersFile = Join-Path $profileHome 'folders.txt'
+        if ([IO.File]::Exists($foldersFile)) {
+            $folders = @{}
+            foreach ($line in [IO.File]::ReadAllLines($foldersFile)) {
+                if ($line -cmatch '^\s*(DARNER_HOME|MOVE_HOME_FROM)\s*=(.*)$') { $folders[$Matches[1]] = $Matches[2].Trim() }
+            }
+            if ($folders.DARNER_HOME) { $profileHome = $folders.DARNER_HOME }
+            $pendingHome = $folders.MOVE_HOME_FROM
+        }
+    }
+    if (!$override -and ![IO.Directory]::Exists($profileHome) -and [IO.Directory]::Exists($legacyHome) -and
+        $profileHome -eq (Join-Path $env:LOCALAPPDATA 'darner')) {
+        # Darner moves this directory itself. Stage the new settings inside it so it can do that.
+        $profileHome = $legacyHome
+    }
+    $file = Join-Path $profileHome 'darner-settings.txt'
+    $read = $file
+    if (![IO.File]::Exists($read)) {
+        if ($pendingHome -and [IO.File]::Exists((Join-Path $pendingHome 'darner-settings.txt'))) {
+            $read = Join-Path $pendingHome 'darner-settings.txt'
+        } else { $read = Join-Path $profileHome 'victory-settings.txt' }
+    }
+    return @{ Home = $profileHome; Read = $read; Write = $file; Prefix = 'DARNER_' }
+}
+
+function Get-MenuSettings($Profile) {
     $values = @{}
-    if (Test-Path -LiteralPath $menuFile -PathType Leaf) {
-        foreach ($line in [IO.File]::ReadAllLines($menuFile)) {
-            if ($line -cmatch '^\s*(VICTORY_[A-Z0-9_]+)\s*=(.*)$') { $values[$Matches[1]] = $Matches[2].Trim() }
+    if ([IO.File]::Exists($Profile.Read)) {
+        foreach ($line in [IO.File]::ReadAllLines($Profile.Read)) {
+            if ($line -cmatch '^\s*(?:VICTORY|DARNER)_([A-Z0-9_]+)\s*=(.*)$') { $values['VICTORY_' + $Matches[1]] = $Matches[2].Trim() }
         }
     }
     return $values
 }
 
-function Set-MenuSettings($Values) {
-    $lines = if (Test-Path -LiteralPath $menuFile -PathType Leaf) { [IO.File]::ReadAllLines($menuFile) }
+function Set-MenuSettings($Profile, $Values) {
+    $lines = if ([IO.File]::Exists($Profile.Read)) { [IO.File]::ReadAllLines($Profile.Read) }
     $kept = foreach ($line in $lines) {
-        if ($line -cnotmatch '^\s*(VICTORY_[A-Z0-9_]+)\s*=' -or !$Values.Contains($Matches[1])) { $line }
+        if ($line -cmatch '^(\s*)(?:VICTORY|DARNER)_([A-Z0-9_]+)(\s*=.*)$') {
+            if (!$Values.Contains('VICTORY_' + $Matches[2])) { $Matches[1] + $Profile.Prefix + $Matches[2] + $Matches[3] }
+        } else { $line }
     }
-    $updates = foreach ($key in $Values.Keys) { "$key=$($Values[$key])" }
-    Write-SettingsFile $menuFile ((@($kept | Where-Object { $null -ne $_ }) + @($updates)) -join "`r`n")
+    $updates = foreach ($key in $Values.Keys) { $Profile.Prefix + $key.Substring(8) + '=' + $Values[$key] }
+    Write-SettingsFile $Profile.Write ((@($kept | Where-Object { $null -ne $_ }) + @($updates)) -join "`r`n")
 }
 
 function Resolve-Engine([string]$Path) {
-    if (!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)) { throw '请选择从官方 Releases 下载的 victory.exe。' }
+    if (!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)) { throw '请选择 Darner 或旧版 VIctory-NVIDIA 的内核 EXE。' }
     $file = Get-Item -LiteralPath $Path
-    if ($file.Extension -ne '.exe' -or $file.Name -eq 'game_scarlett_master.exe') { throw '发布内核应为 victory.exe。' }
+    if ($file.Extension -ne '.exe' -or $file.Name -eq 'game_scarlett_master.exe') { throw '请选择 darner.exe、带版本号的 Darner EXE 或旧版 victory.exe。' }
     return $file.FullName
 }
 
@@ -71,7 +112,7 @@ function Start-Engine([string]$Engine, [string[]]$Arguments) {
 }
 
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'VICTORY-NVIDIA 启动器 v1.2.0'
+$form.Text = 'Darner 启动器 v1.3.0'
 $form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
 $form.AutoScaleMode = 'Dpi'
 $form.StartPosition = 'CenterScreen'
@@ -196,7 +237,7 @@ function Add-Tab($Tabs, [string]$Text) {
 $shell = New-Table $form 1
 $shell.Padding = [Windows.Forms.Padding]::new(14, 8, 14, 8)
 $row = Add-Row $shell 44
-$heading = Add-Label $shell 'VICTORY-NVIDIA' 0 $row
+$heading = Add-Label $shell 'Darner' 0 $row
 $heading.Font = [Drawing.Font]::new('Segoe UI Semibold', 19)
 $shell.RowCount++
 [void]$shell.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
@@ -206,9 +247,10 @@ $shell.Controls.Add($tabs, 0, 1)
 $playTab = Add-Tab $tabs '启动与画面'
 $guideTab = Add-Tab $tabs '按键指南'
 $toolsTab = Add-Tab $tabs '官方工具'
+$darnerTab = Add-Tab $tabs 'Darner 设置'
 
 $row = Add-Row $shell 32
-$status = Add-Label $shell '选择官方 victory.exe 和游戏路径后即可启动。' 0 $row
+$status = Add-Label $shell '选择内核 EXE 和游戏路径后即可启动。' 0 $row
 $status.AutoEllipsis = $true
 
 $playPage = New-Table $playTab 1
@@ -230,21 +272,21 @@ $play.AutoSizeMode = 'GrowAndShrink'
 [void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 58))
 [void]$play.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 124))
 $engineBrowse = New-Button '选择内核…'
-$engineBox = Add-Field $play '官方内核' '选择官方 Release 的 victory.exe。更新时下载新版，再在这里切换。' $engineBrowse
+$engineBox = Add-Field $play '内核 EXE' '支持 darner.exe、带版本号的测试版 EXE 和旧版 victory.exe。' $engineBrowse
 $gameBrowse = New-Button '选择游戏…'
 $gameBox = Add-Field $play '游戏路径' '可以填游戏文件夹，或选择里面的 game_scarlett_master.exe。' $gameBrowse
 
 $console = Add-Choice $play '主机模式' ([ordered]@{
-    'series-s' = @('Series S（较轻）', '输出 1080p，提供较低的内部渲染档位。显卡余量有限时可先从这档起步。')
+    'series-s' = @('Series S（较轻）', '默认输出 1080p，提供较低的内部渲染档位。显卡余量有限时可先从这档起步。')
     'series-x' = @('Series X（较重）', '使用较高的输出分辨率，适合优先追求画质且显卡还有余量时。')
 })
-$pictureS = Add-Choice $play 'Series S 画面' ([ordered]@{
-    '720' = @('720p 渲染 → 1080p 输出', '画质和负载的起点。可用游戏自带放大，或通过 DLSS Quality 输出 1080p。')
+$pictureS = Add-Choice $play 'Series S 渲染' ([ordered]@{
+    '720' = @('720p 渲染', '画质和负载的起点。可用游戏自带放大，或通过 DLSS Quality 放大。')
     '1080' = @('1080p 原生渲染（DLAA）', '原生 1080p 加抗锯齿，细节更清晰、更吃显卡。需安装 DLSS 文件。')
-    '626' = @('626p 渲染 → 1080p 输出', '用 DLSS Balanced 放大，较 720p 省显卡，细节会变软。需要 DLSS 文件。')
-    '540' = @('540p 渲染 → 1080p 输出', '用 DLSS Performance 放大，减轻显卡负载，远景细节损失较 626p 明显。')
-    '360' = @('360p 渲染 → 1080p 输出', '用 DLSS Ultra Performance 放大。渲染负载最低，远景细节更少。')
-}) '主机模式选 Series S 时生效。这一组始终输出 1080p。'
+    '626' = @('626p 渲染', '用 DLSS Balanced 放大，较 720p 省显卡，细节会变软。需要 DLSS 文件。')
+    '540' = @('540p 渲染', '用 DLSS Performance 放大，减轻显卡负载，远景细节损失较 626p 明显。')
+    '360' = @('360p 渲染', '用 DLSS Ultra Performance 放大。远景细节更少，人物手臂可能闪烁。')
+}) '主机模式选 Series S 时生效。'
 $pictureX = Add-Choice $play 'Series X 画面' ([ordered]@{
     '1440' = @('2560 × 1440 输出', '输出 1440p。开启 DLSS 后，由所选 DLSS 档位决定内部渲染分辨率。')
     '1080to1440' = @('1080p 渲染 → 1440p 输出', '关闭 DLSS 时，从 1080p 渲染再放大到 1440p。开启 DLSS 后，由 DLSS 决定渲染分辨率。')
@@ -287,11 +329,16 @@ $fps = Add-Choice $play '渲染帧率上限' ([ordered]@{
     '30' = @('30 FPS（游戏默认节奏）', '沿用游戏的 30 FPS 渲染节奏。能稳定超过 30 时，可用来压低帧率波动。')
 })
 $promptStyle = Add-Choice $play '按键图标' ([ordered]@{
-    auto = @('跟随输入设置', '按内核的默认规则显示按键图标。')
+    auto = @('自动', '按内核规则显示按键图标。新版 Darner 可在启动时识别已连接的 PlayStation 手柄。')
     gamepad = @('Xbox（A B X Y）', '使用游戏原有的 Xbox 按键图标。')
-    playstation = @('PlayStation（× ○ □ △）', '显示 PlayStation 按键图标，手柄输入方式由 F1 的 CONTROLS 管理。')
+    playstation = @('PlayStation（× ○ □ △）', '显示 PlayStation 按键图标。Darner 会同时切到手柄输入。')
     keys = @('键盘图标', '显示内核内置键盘映射的操作提示。')
 }) '所选内核会按输入设置显示图标。PlayStation 图标需选择支持它的内核。'
+$rayTracing = Add-Choice $play '光线追踪' ([ordered]@{
+    off = @('关闭', '关闭光追光照和反射。')
+    software = @('软件光追', '在着色器里计算光追，开销随场景和显卡变化。')
+    hardware = @('硬件光追', '支持时使用显卡的光追单元计算。')
+})
 
 $flagDescriptions = [ordered]@{
     '鼠标和键盘' = '鼠标控制视角，关闭后可使用手柄。'
@@ -300,7 +347,6 @@ $flagDescriptions = [ordered]@{
     '帧率瓶颈面板' = '进游戏显示瓶颈提示，按 F2 可切换。'
     '顶部 FPS' = '在游戏画面顶部显示帧率。'
     '统计面板' = '进游戏就显示帧时间、GPU、显存等数据。'
-    '光追' = '启用光追光照和反射。性能随显卡、场景变化。'
 }
 $checkHeight = 22
 $descriptionHeight = 23
@@ -336,7 +382,6 @@ $advisor = $flagControls['帧率瓶颈面板']
 $fullscreen = $flagControls['无边框全屏']
 $fpsLine = $flagControls['顶部 FPS']
 $panel = $flagControls['统计面板']
-$rayTracing = $flagControls['光追']
 
 $actions = [Windows.Forms.FlowLayoutPanel]::new()
 $actions.Dock = 'Fill'
@@ -345,14 +390,14 @@ $launch.BackColor = [Drawing.Color]::FromArgb(14, 85, 108)
 $launch.ForeColor = [Drawing.Color]::White
 $launch.FlatStyle = 'Flat'
 $reload = New-Button '读取 F1 设置' 130
-$releases = New-Button '打开官方 Releases' 164
+$releases = New-Button 'Darner 发布页' 148
 $actions.Controls.AddRange(@($launch, $reload, $releases))
 $playPage.Controls.Add($actions, 0, 1)
 $form.AcceptButton = $launch
 $actionHelp = [Windows.Forms.ToolTip]::new()
 $actionHelp.SetToolTip($launch, '保存当前配置，并使用所选官方内核启动游戏。')
 $actionHelp.SetToolTip($reload, '把游戏里通过 F1 保存的设置载入启动器。')
-$actionHelp.SetToolTip($releases, '打开官方发布页，可以下载新版本的 victory.exe。')
+$actionHelp.SetToolTip($releases, '打开 Darner 在 CodeFloe 的发布页。')
 $form.Add_Disposed({ $actionHelp.Dispose() })
 
 $inputTabs = [Windows.Forms.TabControl]::new()
@@ -399,6 +444,73 @@ $padControls = [ordered]@{
 }
 Add-InputGuide $padTab '切回手柄时关闭键鼠模式。在启动页的「按键图标」选择 Xbox 或 PlayStation，选项由所选内核决定。' $padControls 'PlayStation 对照为 A ↔ ×、B ↔ ○、X ↔ □、Y ↔ △。按住一类的动画提示可能沿用游戏原有图标。'
 
+$darnerSettings = New-Table $darnerTab 4
+$darnerSettings.AutoScroll = $true
+[void]$darnerSettings.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 144))
+[void]$darnerSettings.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 34))
+[void]$darnerSettings.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 66))
+[void]$darnerSettings.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 0))
+$row = Add-Row $darnerSettings 44
+$engineLabel = Add-Label $darnerSettings '请选择内核 EXE。' 0 $row 4
+
+$darnerChoices = @(
+    @{ Key='CONTROLS'; Feature='Controls'; Label='输入设备'; Options=[ordered]@{
+        ''=@('自动', '按 Darner 的规则识别键盘和手柄。')
+        gamepad=@('手柄', '优先使用手柄。画面提示可在启动页的「按键图标」调整。')
+        dualsense=@('DualSense 原生', '使用 DualSense 的原生输入路径。支持 PS 图标的内核也会使用相应图标。')
+        keyboard=@('键盘', '使用键盘输入和键盘提示。完整的鼠标控制还需在启动页开启「鼠标和键盘」。')
+    }},
+    @{ Key='MENU_S_OUT'; Feature='SeriesSOutput'; Label='Series S 输出'; Options=[ordered]@{
+        ''=@('1920 × 1080', '使用 Series S 默认输出。')
+        '1440'=@('2560 × 1440', '需要开启 DLSS，输出更清晰，同时增加显卡和显存开销。')
+        '4k'=@('3840 × 2160', '需要开启 DLSS。上游提示低于 10 GB 显存时可能出现卡顿或崩溃。')
+    }},
+    @{ Key='TEXTURE_QUALITY'; Feature='Textures'; Label='贴图质量'; Options=[ordered]@{
+        ''=@('完整（默认）', '保留原始贴图细节，显存开销最高。')
+        high=@('高', '为部分大贴图减少最高细节层级，节省显存。')
+        medium=@('中', '进一步减少大贴图的显存开销。')
+        half=@('半尺寸', '降低贴图尺寸，比中档更省显存。')
+        low=@('低（四分之一尺寸）', '优先降低显存开销，贴图会更模糊。')
+    }},
+    @{ Key='HDR'; Feature='Hdr'; Label='HDR10 输出'; Options=[ordered]@{
+        ''=@('关闭', '使用 SDR 输出。')
+        '1'=@('开启', '先为游戏显示器开启 Windows HDR，再启动游戏。')
+    }},
+    @{ Key='SHARPENER'; Feature='Sharpener'; Label='锐化算法'; Options=[ordered]@{
+        ''=@('NVIDIA NIS', '使用 NIS 锐化 DLSS 画面。锐化强度为零时关闭。')
+        cas=@('AMD CAS', '在支持的画面路径使用 CAS 锐化，其余路径由内核使用 NIS。')
+    }},
+    @{ Key='SHARPEN'; Feature='Sharpener'; Label='锐化强度'; Options=[ordered]@{
+        '0'=@('关闭', '保留 DLSS 输出的清晰度。')
+    }},
+    @{ Key='BINDINGS_ONLY'; Feature='BindingsOnly'; Label='键位配置方式'; Options=[ordered]@{
+        ''=@('补充默认键位', '保留内置映射，bindings.ini 可补充或修改键位。')
+        '1'=@('仅使用 bindings.ini', '键鼠模式下由 bindings.ini 决定键位，省略内置的额外映射。')
+    }},
+    @{ Key='HUD_SIDE'; Feature='HudPosition'; Label='FPS 和统计位置'; Options=[ordered]@{
+        left=@('左上角', '将 FPS 和统计面板放在画面左上角。')
+        right=@('右上角', '将 FPS 和统计面板放在画面右上角。')
+    }},
+    @{ Key='PANEL_SEE'; Feature='PanelSee'; Label='统计面板透明度'; Options=[ordered]@{
+        ''=@('不透明', '统计面板使用实色背景。')
+        '25'=@('25%', '让少量背景透过统计面板。')
+        '50'=@('50%', '让一半背景透过统计面板。')
+        '75'=@('75%', '让更多背景透过统计面板。')
+    }}
+)
+foreach ($setting in $darnerChoices) {
+    if ($setting.Key -eq 'SHARPEN') {
+        foreach ($step in ((1..20 | ForEach-Object { $_ * 5 }) + (11..20 | ForEach-Object { $_ * 10 }))) {
+            $amount = ($step / 100).ToString('0.##', [Globalization.CultureInfo]::InvariantCulture)
+            $setting.Options[$amount] = @($amount, '强度越高，画面边缘越明显。高强度可能放大噪点和闪烁。')
+        }
+    }
+    $setting.Box = Add-Choice $darnerSettings $setting.Label $setting.Options '所选内核不支持这一项。'
+    $setting.Box.Tag.FeatureHelp = $setting.Box.Tag.DisabledHelp
+}
+$darnerSettings.RowCount++
+[void]$darnerSettings.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+
 $tools = New-Table $toolsTab 2
 [void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 180))
 [void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 100))
@@ -411,7 +523,9 @@ $toolList = @(
     @{Name='检查 DLSS 支持'; Command='upscaler-check'; Note='查看本机 DLSS 和帧生成支持情况。'},
     @{Name='打开键位配置'; Command='bindings'; Note='查看 bindings.ini。进游戏后可用 F1 的 KEY BINDINGS 即时改键。'},
     @{Name='打开模组文件夹'; Command='mods'; Note='新版内核会在启动时加载这个文件夹里的模组 DLL。'},
-    @{Name='打开日志文件夹'; Command='logs'; Note='查看官方内核生成的日志。'}
+    @{Name='打开日志文件夹'; Command='logs'; Note='查看所选内核生成的日志。'},
+    @{Name='打开配置文件夹'; Command='profile'; Note='查看所选内核的设置和数据文件夹。'},
+    @{Name='打开作者 Fluxer'; Command='fluxer'; Note='作者会在这里分享部分测试版，从原帖下载后可在启动页选择。'}
 )
 $toolButtons = @{}
 foreach ($tool in $toolList) {
@@ -432,7 +546,7 @@ function Save-Paths {
 
 function Show-Error($ErrorRecord) {
     $status.Text = $ErrorRecord.Exception.Message
-    [void][Windows.Forms.MessageBox]::Show($form, $status.Text, 'VICTORY-NVIDIA', 'OK', 'Warning')
+    [void][Windows.Forms.MessageBox]::Show($form, $status.Text, 'Darner 启动器', 'OK', 'Warning')
 }
 
 $script:engineFeatures = @{}
@@ -453,19 +567,39 @@ function Refresh-EngineFeatures {
         catch { $script:engineProbeKey = $null }
     }
     # The upstream EXE may be renamed. Detect the actual menu capabilities without launching it.
-    $playStationPrompts = $image.Contains('VICTORY_PROMPTS=playstation selected')
-    $legacyPrompts = $image.Contains('VICTORY_PROMPTS') -and !$playStationPrompts -and !$image.Contains('CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off')
+    $isDarner = $image.Contains('darner-settings.txt') -and $image.Contains('DARNER_MENU_CONSOLE')
+    $prefix = if ($isDarner) { 'DARNER_' } else { 'VICTORY_' }
+    $customPrompts = !$isDarner -and $image.Contains('VICTORY_PROMPTS=playstation selected')
+    $legacyPrompts = !$isDarner -and $image.Contains('VICTORY_PROMPTS') -and !$customPrompts -and !$image.Contains('CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off')
+    $nativePrompts = $isDarner -and $image.Contains('DARNER_PROMPTS=auto:')
+    $outputMenu = $isDarner -and $image.Contains('DARNER_MENU_S_OUT')
     $script:engineFeatures = @{
+        Darner = $isDarner
+        HasEngine = $image.Length -gt 0
+        Folders = $isDarner -and $image.Contains('MOVE_HOME_FROM') -and $image.Contains('folders.txt')
         SeriesSDlaa = $image.Contains('1920X1080 (DLAA)')
-        UltraPerformance = $image.Contains('640X360 (FASTEST)')
+        UltraPerformance = $image.Contains('640X360 (FASTEST)') -or ($isDarner -and $image.Contains('640X360 (ARMS FLICKER)'))
         AutoModel = $image.Contains('AUTO (BY MODE)')
-        MouseKeyboard = $image.Contains('VICTORY_MNK')
-        VehicleCenter = $image.Contains('VICTORY_VEHICLE_AUTO_CENTER')
+        MouseKeyboard = $image.Contains($prefix + 'MNK')
+        VehicleCenter = $image.Contains($prefix + 'VEHICLE_AUTO_CENTER')
         Advisor = $image.Contains('WHAT LIMITS FPS')
-        Mods = $image.Contains('(victory\mods)')
+        Mods = $image.Contains('victory\mods') -or ($isDarner -and $image.Contains('darner\mods'))
         Fsr4 = $image.Contains('FSR 4 (EXPERIMENTAL)')
         LegacyPrompts = $legacyPrompts
-        PlayStationPrompts = $playStationPrompts
+        CustomPrompts = $customPrompts
+        NativePrompts = $nativePrompts
+        PlayStationPrompts = $customPrompts -or $nativePrompts
+        Controls = $isDarner -and $image.Contains('DARNER_CONTROLS')
+        DualSense = $isDarner -and $image.Contains('DUALSENSE (NATIVE)')
+        SeriesSOutput = $outputMenu
+        SeriesS4k = $outputMenu -and $image.Contains('UNDER 10 GB OF VIDEO MEMORY 4K MAY STRUGGLE OR CRASH')
+        Textures = $isDarner -and $image.Contains('DARNER_TEXTURE_QUALITY') -and $image.Contains('TEXTURE QUALITY')
+        Hdr = $isDarner -and $image.Contains('HDR (TURN ON WINDOWS HDR)')
+        Sharpener = $isDarner -and $image.Contains('DARNER_SHARPENER') -and $image.Contains('SHARPEN AMOUNT')
+        BindingsOnly = $isDarner -and $image.Contains('DARNER_BINDINGS_ONLY')
+        HudPosition = $isDarner -and $image.Contains('DARNER_HUD_SIDE')
+        PanelSee = $isDarner -and $image.Contains('DARNER_PANEL_SEE')
+        RayTracingMenu = $isDarner -and $image.Contains('DARNER_MENU_RT')
     }
     if (!$key -or $image.Length) { $script:engineProbeKey = $key }
     $mouseKeyboard.Enabled = $script:engineFeatures.MouseKeyboard
@@ -473,6 +607,9 @@ function Refresh-EngineFeatures {
     $advisor.Enabled = $script:engineFeatures.Advisor
     $toolButtons['bindings'].Enabled = $script:engineFeatures.MouseKeyboard
     $toolButtons['mods'].Enabled = $script:engineFeatures.Mods
+    $engineLabel.Text = if ($isDarner) { '已识别 Darner。这里的选项将在下次启动时应用。' }
+    elseif ($script:engineFeatures.HasEngine) { '当前选择的是旧版内核。Darner 专属设置在这里不可用。' }
+    else { '请选择内核 EXE。' }
     $inputTabs.SelectedTab = if ($script:engineFeatures.MouseKeyboard) { $mouseTab } else { $padTab }
 }
 
@@ -495,14 +632,26 @@ function Set-EngineChoices([bool]$IsSeriesS) {
         if ($script:engineFeatures.LegacyPrompts) { 'auto' }
         if (!$script:engineFeatures.PlayStationPrompts) { 'playstation' }
         if (!$script:engineFeatures.LegacyPrompts) { 'keys' }
-        if (!$script:engineFeatures.LegacyPrompts -and !$script:engineFeatures.PlayStationPrompts) { 'gamepad' }
+        if (!$script:engineFeatures.LegacyPrompts -and !$script:engineFeatures.CustomPrompts) { 'gamepad' }
     )
     Set-AvailableChoices $promptStyle $promptOmissions
     $promptStyle.Enabled = $script:engineFeatures.LegacyPrompts -or $script:engineFeatures.PlayStationPrompts
+    Set-AvailableChoices $rayTracing $(if (!$script:engineFeatures.RayTracingMenu) { 'hardware' })
+    $forcePs = $script:engineFeatures.NativePrompts -and (Get-Choice $promptStyle) -eq 'playstation'
+    foreach ($setting in $darnerChoices) {
+        $omissions = @(
+            if ($setting.Key -eq 'MENU_S_OUT' -and !$script:engineFeatures.SeriesS4k) { '4k' }
+            if ($setting.Key -eq 'CONTROLS' -and !$script:engineFeatures.DualSense) { 'dualsense' }
+            if ($setting.Key -eq 'CONTROLS' -and $forcePs) { 'keyboard' }
+        )
+        Set-AvailableChoices $setting.Box $omissions
+    }
 }
 
 function Read-Graphics {
-    $values = Get-MenuSettings
+    $profile = Get-EngineProfile
+    $script:loadedProfile = $profile.Write
+    $values = Get-MenuSettings $profile
     Set-Choice $console $values.VICTORY_MENU_CONSOLE
     Set-EngineChoices ((Get-Choice $console) -eq 'series-s')
     Set-Choice $pictureS $values.VICTORY_MENU_S_RES
@@ -518,7 +667,11 @@ function Read-Graphics {
     $fullscreen.Checked = $values.VICTORY_FULLSCREEN -eq '1'
     $fpsLine.Checked = $values.VICTORY_FPS_LINE -ne '0'
     $panel.Checked = $values.VICTORY_PANEL -eq '1'
-    $rayTracing.Checked = $values.VICTORY_BVH_BUILDER -eq '1'
+    $rt = if ($script:engineFeatures.RayTracingMenu -and $values.VICTORY_MENU_RT) { $values.VICTORY_MENU_RT }
+    elseif ($script:engineFeatures.RayTracingMenu -and $values.VICTORY_HW_RT -eq '1') { 'hardware' }
+    elseif ($values.VICTORY_BVH_BUILDER -eq '1') { 'software' }
+    else { 'off' }
+    Set-Choice $rayTracing $rt
     $mouseKeyboard.Checked = $values.VICTORY_MNK -eq '1'
     $vehicleCenter.Checked = $values.VICTORY_VEHICLE_AUTO_CENTER -eq '1'
     $advisor.Checked = $values.VICTORY_ADVISOR -eq '1'
@@ -526,6 +679,11 @@ function Read-Graphics {
     elseif ($script:engineFeatures.LegacyPrompts) { if ($mouseKeyboard.Checked) { 'keys' } else { 'gamepad' } }
     else { 'auto' }
     Set-Choice $promptStyle $style
+    Set-EngineChoices ((Get-Choice $console) -eq 'series-s')
+    foreach ($setting in $darnerChoices) {
+        $value = $values['VICTORY_' + $setting.Key]
+        Set-Choice $setting.Box $value
+    }
 }
 
 function Get-Graphics {
@@ -546,14 +704,23 @@ function Get-Graphics {
         VICTORY_FULLSCREEN = $(if ($fullscreen.Checked) { '1' } else { '' })
         VICTORY_FPS_LINE = $(if ($fpsLine.Checked) { '1' } else { '0' })
         VICTORY_PANEL = $(if ($panel.Checked) { '1' } else { '0' })
-        VICTORY_BVH_BUILDER = $(if ($rayTracing.Checked) { '1' } else { '' })
     }
+    $rt = Get-Choice $rayTracing
+    if ($script:engineFeatures.RayTracingMenu) { $values.VICTORY_MENU_RT = $rt }
+    else { $values.VICTORY_BVH_BUILDER = if ($rt -eq 'software') { '1' } else { '' } }
     if ($script:engineFeatures.MouseKeyboard) { $values.VICTORY_MNK = $(if ($mouseKeyboard.Checked) { '1' } else { '' }) }
     if ($script:engineFeatures.VehicleCenter) { $values.VICTORY_VEHICLE_AUTO_CENTER = $(if ($vehicleCenter.Checked) { '1' } else { '' }) }
     if ($script:engineFeatures.Advisor) { $values.VICTORY_ADVISOR = $(if ($advisor.Checked) { '1' } else { '0' }) }
     if ($script:engineFeatures.LegacyPrompts -or $script:engineFeatures.PlayStationPrompts) {
         $style = Get-Choice $promptStyle
-        $values.VICTORY_PROMPTS = if ($style -eq 'auto') { '' } else { $style }
+        $values.VICTORY_PROMPTS = if ($style -eq 'auto' -and !$script:engineFeatures.NativePrompts) { '' } else { $style }
+    }
+    foreach ($setting in $darnerChoices) {
+        if ($script:engineFeatures[$setting.Feature]) { $values['VICTORY_' + $setting.Key] = Get-Choice $setting.Box }
+    }
+    if ($script:engineFeatures.NativePrompts -and $values.VICTORY_PROMPTS -eq 'playstation') {
+        $values.VICTORY_MNK = ''
+        if ($values.VICTORY_CONTROLS -eq 'keyboard') { $values.VICTORY_CONTROLS = 'gamepad' }
     }
     return $values
 }
@@ -564,9 +731,12 @@ function Sync-Choices([bool]$FromPicture) {
     try {
         $isSeriesS = (Get-Choice $console) -eq 'series-s'
         Set-EngineChoices $isSeriesS
+        $forcePs = $script:engineFeatures.NativePrompts -and (Get-Choice $promptStyle) -eq 'playstation'
+        $mouseKeyboard.Enabled = $script:engineFeatures.MouseKeyboard -and !$forcePs
+        if ($forcePs) { $mouseKeyboard.Checked = $false }
         $type = Get-Choice $generationType
         $pcFsr = $type -eq 'fsr4'
-        $pictureS.Tag.DisabledHelp = if ($isSeriesS -and $pcFsr) { 'FSR 4 使用内核的 PC FSR 路径和质量档。' } else { '主机模式选 Series S 时生效。这一组始终输出 1080p。' }
+        $pictureS.Tag.DisabledHelp = if ($isSeriesS -and $pcFsr) { 'FSR 4 使用内核的 PC FSR 路径和质量档。' } else { '主机模式选 Series S 时生效。' }
         $pictureS.Enabled = $isSeriesS -and !$pcFsr
         $pictureX.Enabled = !$isSeriesS
         $dlss.Tag.DisabledHelp = '当前使用 FSR 4 的 PC 超分路径。'
@@ -587,6 +757,20 @@ function Sync-Choices([bool]$FromPicture) {
         $model.Enabled = $hasDlss -and !$pcFsr
         $generation.Enabled = ($hasDlss -or $pcFsr) -and !$fsrDlaa
         $generationType.Enabled = $hasDlss -or $script:engineFeatures.Fsr4
+        foreach ($setting in $darnerChoices) {
+            $box = $setting.Box
+            $box.Tag.DisabledHelp = $box.Tag.FeatureHelp
+            $box.Enabled = [bool]$script:engineFeatures[$setting.Feature]
+            if ($box.Enabled -and $setting.Key -eq 'MENU_S_OUT' -and (!$isSeriesS -or !$hasDlss -or $pcFsr)) {
+                $box.Tag.DisabledHelp = '需要 Series S 模式及 DLSS 超分。'
+                $box.Enabled = $false
+            }
+            if ($box.Enabled -and $setting.Feature -eq 'Sharpener' -and (!$hasDlss -or $pcFsr)) {
+                $box.Tag.DisabledHelp = '开启 DLSS 后生效。'
+                $box.Enabled = $false
+            }
+            Update-ChoiceHelp $box
+        }
         if (!$generation.Enabled) { Set-Choice $generation '0' }
         elseif ($type -in 'fsr', 'fsr4' -and (Get-Choice $generation) -ne '0') { Set-Choice $generation '2' }
         Update-ChoiceHelp $pictureS
@@ -594,18 +778,27 @@ function Sync-Choices([bool]$FromPicture) {
     } finally { $script:syncing = $false }
 }
 
+function Update-SelectedEngine([bool]$Reload = $false) {
+    $previousProbe = $script:engineProbeKey
+    Refresh-EngineFeatures
+    if ($Reload -or $script:engineProbeKey -ne $previousProbe -or $script:loadedProfile -ne (Get-EngineProfile).Write) {
+        $script:syncing = $true
+        try { Read-Graphics } finally { $script:syncing = $false }
+    }
+    Sync-Choices $false
+}
+
 function Pick-File($Field, [bool]$IsEngine) {
     $dialog = [Windows.Forms.OpenFileDialog]::new()
     try {
-        $dialog.Title = if ($IsEngine) { '选择官方 Release 内核' } else { '选择游戏目录里的 game_scarlett_master.exe' }
-        $dialog.Filter = if ($IsEngine) { 'VICTORY-NVIDIA 内核 (victory.exe)|victory.exe|Windows 程序 (*.exe)|*.exe' } else { '游戏程序 (game_scarlett_master.exe)|game_scarlett_master.exe' }
+        $dialog.Title = if ($IsEngine) { '选择 Darner 或旧版 VIctory-NVIDIA 内核' } else { '选择游戏目录里的 game_scarlett_master.exe' }
+        $dialog.Filter = if ($IsEngine) { 'Darner 或 VIctory-NVIDIA 内核|darner*.exe;victory*.exe|Windows 程序 (*.exe)|*.exe' } else { '游戏程序 (game_scarlett_master.exe)|game_scarlett_master.exe' }
         if (Test-Path -LiteralPath $Field.Text -PathType Container) { $dialog.InitialDirectory = $Field.Text }
         elseif (Test-Path -LiteralPath $Field.Text -PathType Leaf) { $dialog.InitialDirectory = Split-Path -Parent $Field.Text }
         if ($dialog.ShowDialog($form) -ne 'OK') { return }
         if ($IsEngine) {
             $Field.Text = Resolve-Engine $dialog.FileName
-            Refresh-EngineFeatures
-            Sync-Choices $false
+            Update-SelectedEngine
         }
         else { $Field.Text = Split-Path -Parent (Resolve-Game $dialog.FileName) }
         Save-Paths
@@ -616,21 +809,17 @@ function Pick-File($Field, [bool]$IsEngine) {
 $engineBrowse.Add_Click({ try { Pick-File $engineBox $true } catch { Show-Error $_ } })
 $gameBrowse.Add_Click({ try { Pick-File $gameBox $false } catch { Show-Error $_ } })
 $releases.Add_Click({ try { [void][Diagnostics.Process]::Start($releasePage) } catch { Show-Error $_ } })
-$engineBox.Add_Leave({ Refresh-EngineFeatures; Sync-Choices $false })
+$engineBox.Add_Leave({ try { Update-SelectedEngine } catch { Show-Error $_ } })
 $reload.Add_Click({ try {
-    Refresh-EngineFeatures
-    $script:syncing = $true
-    try { Read-Graphics } finally { $script:syncing = $false }
-    Sync-Choices $false
+    Update-SelectedEngine $true
     $status.Text = '已读取官方 F1 设置。'
 } catch { Show-Error $_ } })
 $launch.Add_Click({ try {
     $engine = Resolve-Engine $engineBox.Text.Trim()
     $game = Resolve-Game $gameBox.Text.Trim()
-    Refresh-EngineFeatures
-    Sync-Choices $false
+    Update-SelectedEngine
     Save-Paths
-    Set-MenuSettings (Get-Graphics)
+    Set-MenuSettings (Get-EngineProfile) (Get-Graphics)
     Start-Engine $engine @('play', $game)
     $status.Text = '已启动官方内核。需要调整时可按 F1。'
 } catch { Show-Error $_ } })
@@ -640,25 +829,37 @@ foreach ($button in $tools.Controls) {
     $button.Add_Click({ param($sender, $eventArgs)
         try {
             $command = [string]$sender.Tag
+            if ($command -eq 'fluxer') {
+                [void][Diagnostics.Process]::Start($fluxerPage)
+                return
+            }
+            $engine = Resolve-Engine $engineBox.Text.Trim()
+            Update-SelectedEngine
+            $profileHome = (Get-EngineProfile).Home
+            if ($command -eq 'profile') {
+                if (![IO.Directory]::Exists($profileHome)) { throw '首次运行内核后会生成配置文件夹。' }
+                [void][Diagnostics.Process]::Start('explorer.exe', ('"' + [IO.Path]::GetFullPath($profileHome) + '"'))
+                return
+            }
             if ($command -eq 'logs') {
-                $folder = Join-Path $engineHome 'logs'
+                $folder = Join-Path $profileHome 'logs'
                 if (!(Test-Path -LiteralPath $folder -PathType Container)) { throw '官方内核运行后会生成日志文件夹。' }
                 [void][Diagnostics.Process]::Start('explorer.exe', ('"' + [IO.Path]::GetFullPath($folder) + '"'))
                 return
             }
             if ($command -eq 'mods') {
-                $folder = [IO.Path]::GetFullPath((Join-Path $engineHome 'mods'))
+                if (![IO.Directory]::Exists($profileHome)) { throw '首次运行内核后会生成配置文件夹。' }
+                $folder = [IO.Path]::GetFullPath((Join-Path $profileHome 'mods'))
                 [void][IO.Directory]::CreateDirectory($folder)
                 [void][Diagnostics.Process]::Start('explorer.exe', ('"' + $folder + '"'))
                 return
             }
             if ($command -eq 'bindings') {
-                $file = Join-Path $engineHome 'bindings.ini'
+                $file = Join-Path $profileHome 'bindings.ini'
                 if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw '勾选鼠标和键盘并启动一次，内核会生成 bindings.ini。' }
                 [void][Diagnostics.Process]::Start('notepad.exe', ('"' + [IO.Path]::GetFullPath($file) + '"'))
                 return
             }
-            $engine = Resolve-Engine $engineBox.Text.Trim()
             $arguments = @($command)
             if ($command -eq 'preload') { $arguments += Split-Path -Parent (Resolve-Game $gameBox.Text.Trim()) }
             if ($command -eq 'upscaler-check') {
@@ -676,14 +877,13 @@ $savedPaths = if (Test-Path -LiteralPath $pathsFile -PathType Leaf) {
 }
 $engineBox.Text = if ($savedPaths.engine) { $savedPaths.engine } elseif (Test-Path -LiteralPath $backupEngine -PathType Leaf) { $backupEngine }
 $gameBox.Text = if ($savedPaths.game) { $savedPaths.game } elseif (Test-Path -LiteralPath (Join-Path $backupGame 'game_scarlett_master.exe') -PathType Leaf) { $backupGame }
-Refresh-EngineFeatures
-Read-Graphics
-Sync-Choices $false
+Update-SelectedEngine $true
 $console.Add_SelectedIndexChanged({ Sync-Choices $false })
 $dlss.Add_SelectedIndexChanged({ Sync-Choices $false })
 $pictureS.Add_SelectedIndexChanged({ Sync-Choices $true })
 $generation.Add_SelectedIndexChanged({ Sync-Choices $false })
 $generationType.Add_SelectedIndexChanged({ Sync-Choices $false })
+$promptStyle.Add_SelectedIndexChanged({ Sync-Choices $false })
 
 try {
     if ($Check) {
