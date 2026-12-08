@@ -75,7 +75,7 @@ $form.Text = 'VICTORY-NVIDIA 启动器'
 $form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
 $form.AutoScaleMode = 'Dpi'
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = [Drawing.Size]::new(1010, 765)
+$form.ClientSize = [Drawing.Size]::new(1010, 820)
 $form.MinimumSize = [Drawing.Size]::new(830, 665)
 $form.BackColor = [Drawing.Color]::FromArgb(244, 247, 250)
 
@@ -142,7 +142,7 @@ function Add-Choice($Table, [string]$Label, [System.Collections.Specialized.Orde
     $box.Anchor = 'Left, Right'
     $box.AccessibleName = $Label
     $detail = Add-HelpLabel $Table '' 2 $row 2
-    $box.Tag = @{ Options = $Choices; Detail = $detail; DisabledHelp = $DisabledHelp }
+    $box.Tag = @{ AllOptions = $Choices; Options = $Choices; Detail = $detail; DisabledHelp = $DisabledHelp }
     foreach ($option in $Choices.Values) { [void]$box.Items.Add($option[0]) }
     $Table.Controls.Add($box, 1, $row)
     $box.Add_SelectedIndexChanged({ param($sender) Update-ChoiceHelp $sender })
@@ -156,7 +156,26 @@ function Set-Choice($Box, [string]$Value) {
     else { $Box.SelectedIndex = 0 }
 }
 
-function Get-Choice($Box) { return @($Box.Tag.Options.Keys)[$Box.SelectedIndex] }
+function Get-Choice($Box) {
+    if ($Box.SelectedIndex -ge 0) { return @($Box.Tag.Options.Keys)[$Box.SelectedIndex] }
+    return ''
+}
+
+function Set-AvailableChoices($Box, [string[]]$Unavailable) {
+    $choices = [ordered]@{}
+    foreach ($key in $Box.Tag.AllOptions.Keys) {
+        if ($key -notin $Unavailable) { $choices[$key] = $Box.Tag.AllOptions[$key] }
+    }
+    if (($choices.Keys -join '|') -eq ($Box.Tag.Options.Keys -join '|')) { return }
+    $selected = Get-Choice $Box
+    $Box.BeginUpdate()
+    try {
+        $Box.Items.Clear()
+        $Box.Tag.Options = $choices
+        foreach ($option in $choices.Values) { [void]$Box.Items.Add($option[0]) }
+        Set-Choice $Box $selected
+    } finally { $Box.EndUpdate() }
+}
 
 function Update-ChoiceHelp($Box) {
     if ($Box.SelectedIndex -lt 0) { return }
@@ -223,7 +242,8 @@ $pictureS = Add-Choice $play 'Series S 画面' ([ordered]@{
     '720' = @('720p 渲染 → 1080p 输出', '画质和负载的起点。可用游戏自带放大，或通过 DLSS Quality 输出 1080p。')
     '1080' = @('1080p 原生渲染（DLAA）', '原生 1080p 加抗锯齿，细节更清晰、更吃显卡。需安装 DLSS 文件。')
     '626' = @('626p 渲染 → 1080p 输出', '用 DLSS Balanced 放大，较 720p 省显卡，细节会变软。需要 DLSS 文件。')
-    '540' = @('540p 渲染 → 1080p 输出', '用 DLSS Performance 放大，四档中渲染负载最低，远景细节损失较明显。需要 DLSS 文件。')
+    '540' = @('540p 渲染 → 1080p 输出', '用 DLSS Performance 放大，减轻显卡负载，远景细节损失较 626p 明显。')
+    '360' = @('360p 渲染 → 1080p 输出', '用 DLSS Ultra Performance 放大。渲染负载最低，远景细节更少。')
 }) '主机模式选 Series S 时生效。这一组始终输出 1080p。'
 $pictureX = Add-Choice $play 'Series X 画面' ([ordered]@{
     '1440' = @('2560 × 1440 输出', '输出 1440p。开启 DLSS 后，由所选 DLSS 档位决定内部渲染分辨率。')
@@ -234,11 +254,13 @@ $dlss = Add-Choice $play 'DLSS' ([ordered]@{
     quality = @('Quality（质量）', '保留较多细节，同时降低渲染负载。Series S 对应 720p 内部渲染。')
     balanced = @('Balanced（平衡）', '在清晰度和渲染负载之间折中。Series S 对应 626p。')
     performance = @('Performance（性能）', '进一步降低渲染负载，画面更软。Series S 对应 540p。')
-    dlaa = @('DLAA（原生抗锯齿）', '按输出尺寸渲染，再做抗锯齿。Series S 对应原生 1080p。')
+    ultraperformance = @('Ultra Performance（超高性能）', '在低内部分辨率下重建画面。Series S 对应 360p。')
+    dlaa = @('DLAA（原生抗锯齿）', '按输出尺寸渲染，再做抗锯齿。29.01 起用于 Series X。')
     off = @('关闭', '使用游戏自带的画面处理。Series S 回到 720p 渲染，启动器同时关闭帧生成。')
 })
 $model = Add-Choice $play 'DLSS 模型' ([ordered]@{
     '' = @('官方默认', '由已安装的 NVIDIA DLSS 按画质档位选择模型。没有特定画面问题时可先用这项。')
+    auto = @('自动（按画质档）', '内核按档位挑选模型：性能用 M，超高性能用 L，其他档用 K。')
     k = @('K', 'NVIDIA 用于 DLAA、质量和平衡档的标准模型，偏向画面稳定和细节。')
     j = @('J', '画面有拖影时可以和 K 对照。J 有时减轻拖影，但细节闪烁可能增加。')
     m = @('M', 'NVIDIA 为性能档使用的模型，适合在低渲染分辨率下对比细节和速度。')
@@ -255,16 +277,17 @@ $generation = Add-Choice $play '帧生成' ([ordered]@{
 $generationType = Add-Choice $play '帧生成类型' ([ordered]@{
     auto = @('自动', '优先使用显卡支持的 NVIDIA DLSS 帧生成，否则尝试 AMD FSR 3。')
     dlss = @('NVIDIA DLSS', '使用 NVIDIA 帧生成。RTX 40 支持 2×，RTX 50 可选更高倍率。')
-    fsr = @('AMD FSR 3（2×）', '使用 AMD 的插帧方案，最高 2×。需要在官方工具里安装 AMD FSR 3 文件。')
+    fsr = @('AMD FSR 3（2×）', '使用 AMD 插帧，最高 2×。需要 FSR 3 文件和 DLSS 超分。')
+    fsr4 = @('AMD FSR 4（实验）', '使用内核的实验性 PC FSR 路径。插帧最高 2×，适合单独测试。')
 }) '开启 DLSS 后才能选择帧生成类型。类型只在帧生成开启时生效。'
-$fps = Add-Choice $play '帧率上限' ([ordered]@{
+$fps = Add-Choice $play '渲染帧率上限' ([ordered]@{
     '1000' = @('不限制', '让内核以当前能达到的速度渲染，适合观察实际性能。')
     '120' = @('120 FPS', '给渲染节奏设定 120 FPS 上限。有余量时适合高刷新率屏幕。')
     '60' = @('60 FPS', '给渲染节奏设定 60 FPS 上限。实际帧率由场景和硬件决定。')
     '30' = @('30 FPS（游戏默认节奏）', '沿用游戏的 30 FPS 渲染节奏。能稳定超过 30 时，可用来压低帧率波动。')
 })
 
-$row = Add-Row $play 94
+$row = Add-Row $play 142
 [void](Add-Label $play '显示与渲染' 0 $row)
 $flags = New-Table $play 2
 $play.SetCellPosition($flags, [Windows.Forms.TableLayoutPanelCellPosition]::new(1, $row))
@@ -276,7 +299,10 @@ $flagDescriptions = [ordered]@{
     '无边框全屏' = '填满屏幕，切换窗口更方便。'
     '顶部 FPS' = '在游戏画面顶部显示帧率。'
     '统计面板' = '进游戏就显示帧时间、GPU、显存等数据。'
-    '光追（实验）' = '尝试光追光照和反射，负载高，建议先关。'
+    '光追' = '启用光追光照和反射。性能随显卡、场景变化。'
+    '鼠标和键盘' = '鼠标控制视角，关闭后可使用手柄。'
+    '车辆视角回正' = '驾驶时自动把镜头转回车后。'
+    '帧率瓶颈面板' = '进游戏显示瓶颈提示，按 F2 可切换。'
 }
 $flagIndex = 0
 foreach ($label in $flagDescriptions.Keys) {
@@ -290,7 +316,7 @@ foreach ($label in $flagDescriptions.Keys) {
     [void](Add-HelpLabel $flags $flagDescriptions[$label] $column $helpRow)
     $flagIndex++
 }
-$fullscreen, $fpsLine, $panel, $rayTracing = @($flags.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })
+$fullscreen, $fpsLine, $panel, $rayTracing, $mouseKeyboard, $vehicleCenter, $advisor = @($flags.Controls | Where-Object { $_ -is [Windows.Forms.CheckBox] })
 
 $actions = [Windows.Forms.FlowLayoutPanel]::new()
 $actions.Dock = 'Fill'
@@ -309,24 +335,49 @@ $actionHelp.SetToolTip($reload, '把游戏里通过 F1 保存的设置载入启�
 $actionHelp.SetToolTip($releases, '打开官方发布页，可以下载新版本的 victory.exe。')
 $form.Add_Disposed({ $actionHelp.Dispose() })
 
-$guide = New-Table $guideTab 2
-[void]$guide.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 43))
-[void]$guide.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 57))
-$row = Add-Row $guide 47
-[void](Add-Label $guide '游戏窗口聚焦且未连接 XInput 手柄时，键盘模拟 Xbox 手柄。' 0 $row 2)
-$controls = [ordered]@{
+$inputTabs = [Windows.Forms.TabControl]::new()
+$inputTabs.Dock = 'Fill'
+$guideTab.Controls.Add($inputTabs)
+$mouseTab = Add-Tab $inputTabs '鼠标和键盘'
+$padTab = Add-Tab $inputTabs '手柄与旧键盘映射'
+
+function Add-InputGuide($Tab, [string]$Intro, [System.Collections.Specialized.OrderedDictionary]$Controls, [string]$Footer) {
+    $guide = New-Table $Tab 2
+    [void]$guide.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 34))
+    [void]$guide.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 66))
+    $row = Add-Row $guide 45
+    [void](Add-HelpLabel $guide $Intro 0 $row 2)
+    foreach ($key in $Controls.Keys) {
+        $row = Add-Row $guide 31
+        [void](Add-Label $guide $key 0 $row)
+        [void](Add-Label $guide $Controls[$key] 1 $row)
+    }
+    $row = Add-Row $guide 48
+    [void](Add-HelpLabel $guide $Footer 0 $row 2)
+    $guide.RowCount++
+    [void]$guide.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+}
+
+$mouseControls = [ordered]@{
+    '鼠标 / W A S D'='控制视角 / 移动'
+    '鼠标左键 / 右键'='开火 / 瞄准。驾驶时为油门 / 刹车。'
+    'F / Space'='上下车（Y） / X'
+    'Shift 或 Enter / R 或 Backspace'='确认（A） / 返回（B）'
+    'Tab / Q'='LB / RB'
+    'Ctrl / 鼠标中键'='左摇杆按下 / 右摇杆按下'
+    'Esc / V / 方向键'='菜单 / 查看 / 十字键'
+    'F1'='打开设置并释放鼠标，关闭菜单后恢复视角控制。'
+    'F2 / F3'='新版帧率瓶颈提示 / 统计面板'
+}
+Add-InputGuide $mouseTab '先在启动页勾选「鼠标和键盘」，再启动游戏。这是上游的默认键位。' $mouseControls '游戏内按 F1，选择 KEY BINDINGS。按 Enter 后输入新按键，Esc 取消。鼠标灵敏度用左右键调整，改动即时生效。'
+
+$padControls = [ordered]@{
     'W A S D / I J K L'='左摇杆 / 右摇杆'; '方向键'='十字键';
     'Enter / Backspace'='A / B'; 'X / Y'='X / Y'; 'Q / E'='LB / RB'; 'Z / C'='LT / RT';
     'F / H'='左摇杆按下 / 右摇杆按下'; 'Esc / Tab'='Menu / View';
-    'F1'='官方设置菜单（方向键选择和调整，Enter 确认）'; 'F3'='统计面板（帧率、GPU、显存等）';
+    'F1 / F2 / F3'='官方设置 / 新版帧率瓶颈提示 / 统计面板';
 }
-foreach ($key in $controls.Keys) {
-    $row = Add-Row $guide 34
-    [void](Add-Label $guide $key 0 $row)
-    [void](Add-Label $guide $controls[$key] 1 $row)
-}
-$row = Add-Row $guide 50
-[void](Add-Label $guide 'F1 还可导入或导出存档。启用第三方 MFG Unlocker 后，Backspace 也可打开该模组的菜单。' 0 $row 2)
+Add-InputGuide $padTab '切回手柄时关闭键鼠模式。新版支持 XInput、部分 Sony 和通用 USB/HID 手柄。下表为旧内核的键盘模拟。' $padControls 'F1 还可导入或导出存档。开启 MFG Unlocker 后，Backspace 可打开模组菜单。'
 
 $tools = New-Table $toolsTab 2
 [void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 180))
@@ -338,19 +389,21 @@ $toolList = @(
     @{Name='安装 D3D12 运行库'; Command='get-d3d12'; Note='官方内核的 Windows 10 兼容工具。'},
     @{Name='下载 MFG Unlocker'; Command='get-mfg'; Note='RTX 20/30 的可选第三方模组，下载后可在游戏 F1 中启用。'},
     @{Name='检查 DLSS 支持'; Command='upscaler-check'; Note='查看本机 DLSS 和帧生成支持情况。'},
+    @{Name='打开键位配置'; Command='bindings'; Note='查看 bindings.ini。进游戏后可用 F1 的 KEY BINDINGS 即时改键。'},
+    @{Name='打开模组文件夹'; Command='mods'; Note='新版内核会在启动时加载这个文件夹里的模组 DLL。'},
     @{Name='打开日志文件夹'; Command='logs'; Note='查看官方内核生成的日志。'}
 )
+$toolButtons = @{}
 foreach ($tool in $toolList) {
     $row = Add-Row $tools 48
     $button = New-Button $tool.Name 162
     $button.Tag = $tool.Command
+    $toolButtons[$tool.Command] = $button
     $tools.Controls.Add($button, 0, $row)
     [void](Add-Label $tools $tool.Note 1 $row)
 }
-foreach ($page in @($guide, $tools)) {
-    $page.RowCount++
-    [void]$page.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
-}
+$tools.RowCount++
+[void]$tools.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
 
 function Save-Paths {
     $values = @{ engine = $engineBox.Text.Trim(); game = $gameBox.Text.Trim() }
@@ -362,13 +415,68 @@ function Show-Error($ErrorRecord) {
     [void][Windows.Forms.MessageBox]::Show($form, $status.Text, 'VICTORY-NVIDIA', 'OK', 'Warning')
 }
 
+$script:engineFeatures = @{}
+$script:engineProbeKey = $null
+$script:syncing = $false
+$modeBySeriesS = @{ '720' = 'quality'; '626' = 'balanced'; '540' = 'performance'; '1080' = 'dlaa'; '360' = 'ultraperformance' }
+$seriesSByMode = @{}
+foreach ($size in $modeBySeriesS.Keys) { $seriesSByMode[$modeBySeriesS[$size]] = $size }
+
+function Refresh-EngineFeatures {
+    $path = $engineBox.Text.Trim()
+    $file = if ($path) { Get-Item -LiteralPath $path -ErrorAction SilentlyContinue }
+    $key = if ($file -is [IO.FileInfo]) { "$($file.FullName)|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)" } else { '' }
+    if ($null -ne $script:engineProbeKey -and $script:engineProbeKey -ceq $key) { return }
+    $image = ''
+    if ($key) {
+        try { $image = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file.FullName)) }
+        catch { $script:engineProbeKey = $null }
+    }
+    # The upstream EXE may be renamed. Detect the actual menu capabilities without launching it.
+    $script:engineFeatures = @{
+        SeriesSDlaa = $image.Contains('1920X1080 (DLAA)')
+        UltraPerformance = $image.Contains('640X360 (FASTEST)')
+        AutoModel = $image.Contains('AUTO (BY MODE)')
+        MouseKeyboard = $image.Contains('VICTORY_MNK')
+        VehicleCenter = $image.Contains('VICTORY_VEHICLE_AUTO_CENTER')
+        Advisor = $image.Contains('WHAT LIMITS FPS')
+        Mods = $image.Contains('(victory\mods)')
+        Fsr4 = $image.Contains('FSR 4 (EXPERIMENTAL)')
+    }
+    if (!$key -or $image.Length) { $script:engineProbeKey = $key }
+    $mouseKeyboard.Enabled = $script:engineFeatures.MouseKeyboard
+    $vehicleCenter.Enabled = $script:engineFeatures.VehicleCenter
+    $advisor.Enabled = $script:engineFeatures.Advisor
+    $toolButtons['bindings'].Enabled = $script:engineFeatures.MouseKeyboard
+    $toolButtons['mods'].Enabled = $script:engineFeatures.Mods
+    $inputTabs.SelectedTab = if ($script:engineFeatures.MouseKeyboard) { $mouseTab } else { $padTab }
+}
+
+function Set-EngineChoices([bool]$IsSeriesS) {
+    $newSeriesS = $script:engineFeatures.UltraPerformance
+    $legacyDlaa = $script:engineFeatures.SeriesSDlaa -and !$newSeriesS
+    $pictureOmissions = @(
+        if (!$legacyDlaa) { '1080' }
+        if (!$newSeriesS) { '360' }
+    )
+    $dlssOmissions = @(
+        if ($IsSeriesS -and !$legacyDlaa) { 'dlaa' }
+        if (!$newSeriesS) { 'ultraperformance' }
+    )
+    Set-AvailableChoices $pictureS $pictureOmissions
+    Set-AvailableChoices $dlss $dlssOmissions
+    Set-AvailableChoices $model $(if (!$script:engineFeatures.AutoModel) { 'auto' })
+    Set-AvailableChoices $generationType $(if (!$script:engineFeatures.Fsr4) { 'fsr4' })
+}
+
 function Read-Graphics {
     $values = Get-MenuSettings
     Set-Choice $console $values.VICTORY_MENU_CONSOLE
+    Set-EngineChoices ((Get-Choice $console) -eq 'series-s')
     Set-Choice $pictureS $values.VICTORY_MENU_S_RES
     Set-Choice $pictureX $values.VICTORY_MENU_RES
     Set-Choice $dlss $values.VICTORY_MENU_DLSS
-    if ((Get-Choice $console) -eq 'series-s' -and (Get-Choice $dlss) -ne 'off' -and $values.VICTORY_MENU_S_RES -and $modeBySeriesS.ContainsKey($values.VICTORY_MENU_S_RES)) {
+    if ((Get-Choice $console) -eq 'series-s' -and (Get-Choice $dlss) -ne 'off' -and $values.VICTORY_MENU_S_RES -and $pictureS.Tag.Options.Contains($values.VICTORY_MENU_S_RES)) {
         Set-Choice $dlss $modeBySeriesS[$values.VICTORY_MENU_S_RES]
     }
     Set-Choice $model $values.VICTORY_DLSS_PRESET
@@ -379,15 +487,18 @@ function Read-Graphics {
     $fpsLine.Checked = $values.VICTORY_FPS_LINE -ne '0'
     $panel.Checked = $values.VICTORY_PANEL -eq '1'
     $rayTracing.Checked = $values.VICTORY_BVH_BUILDER -eq '1'
+    $mouseKeyboard.Checked = $values.VICTORY_MNK -eq '1'
+    $vehicleCenter.Checked = $values.VICTORY_VEHICLE_AUTO_CENTER -eq '1'
+    $advisor.Checked = $values.VICTORY_ADVISOR -eq '1'
 }
 
 function Get-Graphics {
     $mode = Get-Choice $dlss
     $count = Get-Choice $generation
     $type = Get-Choice $generationType
-    if ($mode -eq 'off') { $count = '0' }
-    if ($type -eq 'fsr' -and $count -ne '0') { $count = '2' }
-    return [ordered]@{
+    if ($mode -eq 'off' -and $type -ne 'fsr4') { $count = '0' }
+    if ($type -in 'fsr', 'fsr4' -and $count -ne '0') { $count = '2' }
+    $values = [ordered]@{
         VICTORY_MENU_CONSOLE = Get-Choice $console
         VICTORY_MENU_S_RES = Get-Choice $pictureS
         VICTORY_MENU_RES = Get-Choice $pictureX
@@ -401,19 +512,28 @@ function Get-Graphics {
         VICTORY_PANEL = $(if ($panel.Checked) { '1' } else { '0' })
         VICTORY_BVH_BUILDER = $(if ($rayTracing.Checked) { '1' } else { '' })
     }
+    if ($script:engineFeatures.MouseKeyboard) { $values.VICTORY_MNK = $(if ($mouseKeyboard.Checked) { '1' } else { '' }) }
+    if ($script:engineFeatures.VehicleCenter) { $values.VICTORY_VEHICLE_AUTO_CENTER = $(if ($vehicleCenter.Checked) { '1' } else { '' }) }
+    if ($script:engineFeatures.Advisor) { $values.VICTORY_ADVISOR = $(if ($advisor.Checked) { '1' } else { '0' }) }
+    return $values
 }
 
-$seriesSByMode = @{ quality = '720'; balanced = '626'; performance = '540'; dlaa = '1080' }
-$modeBySeriesS = @{ '720' = 'quality'; '626' = 'balanced'; '540' = 'performance'; '1080' = 'dlaa' }
-$script:syncing = $false
 function Sync-Choices([bool]$FromPicture) {
     if ($script:syncing) { return }
     $script:syncing = $true
     try {
         $isSeriesS = (Get-Choice $console) -eq 'series-s'
-        $pictureS.Enabled = $isSeriesS
+        Set-EngineChoices $isSeriesS
+        $type = Get-Choice $generationType
+        $pcFsr = $type -eq 'fsr4'
+        $pictureS.Tag.DisabledHelp = if ($isSeriesS -and $pcFsr) { 'FSR 4 使用内核的 PC FSR 路径和质量档。' } else { '主机模式选 Series S 时生效。这一组始终输出 1080p。' }
+        $pictureS.Enabled = $isSeriesS -and !$pcFsr
         $pictureX.Enabled = !$isSeriesS
-        if ($isSeriesS -and $FromPicture) {
+        $dlss.Tag.DisabledHelp = '当前使用 FSR 4 的 PC 超分路径。'
+        $dlss.Enabled = !$pcFsr
+        if ($isSeriesS -and $pcFsr) {
+            Set-Choice $pictureS '720'
+        } elseif ($isSeriesS -and $FromPicture) {
             $size = Get-Choice $pictureS
             if ($size -ne '720' -or (Get-Choice $dlss) -ne 'off') { Set-Choice $dlss $modeBySeriesS[$size] }
         } elseif ($isSeriesS) {
@@ -422,11 +542,15 @@ function Sync-Choices([bool]$FromPicture) {
             else { Set-Choice $pictureS $seriesSByMode[$mode] }
         }
         $hasDlss = (Get-Choice $dlss) -ne 'off'
-        $model.Enabled = $hasDlss
-        $generation.Enabled = $hasDlss
-        $generationType.Enabled = $hasDlss
-        if (!$hasDlss) { Set-Choice $generation '0' }
-        elseif ((Get-Choice $generationType) -eq 'fsr' -and (Get-Choice $generation) -ne '0') { Set-Choice $generation '2' }
+        $fsrDlaa = $type -eq 'fsr' -and $script:engineFeatures.UltraPerformance -and (Get-Choice $dlss) -eq 'dlaa'
+        $generation.Tag.DisabledHelp = if ($fsrDlaa) { '新版 FSR 3 插帧需要 DLSS 超分档。可改选 Quality、Balanced 或 Performance。' } else { '选择 DLSS 超分或支持的 FSR 4 后可使用帧生成。' }
+        $model.Enabled = $hasDlss -and !$pcFsr
+        $generation.Enabled = ($hasDlss -or $pcFsr) -and !$fsrDlaa
+        $generationType.Enabled = $hasDlss -or $script:engineFeatures.Fsr4
+        if (!$generation.Enabled) { Set-Choice $generation '0' }
+        elseif ($type -in 'fsr', 'fsr4' -and (Get-Choice $generation) -ne '0') { Set-Choice $generation '2' }
+        Update-ChoiceHelp $pictureS
+        Update-ChoiceHelp $generation
     } finally { $script:syncing = $false }
 }
 
@@ -438,7 +562,11 @@ function Pick-File($Field, [bool]$IsEngine) {
         if (Test-Path -LiteralPath $Field.Text -PathType Container) { $dialog.InitialDirectory = $Field.Text }
         elseif (Test-Path -LiteralPath $Field.Text -PathType Leaf) { $dialog.InitialDirectory = Split-Path -Parent $Field.Text }
         if ($dialog.ShowDialog($form) -ne 'OK') { return }
-        if ($IsEngine) { $Field.Text = Resolve-Engine $dialog.FileName }
+        if ($IsEngine) {
+            $Field.Text = Resolve-Engine $dialog.FileName
+            Refresh-EngineFeatures
+            Sync-Choices $false
+        }
         else { $Field.Text = Split-Path -Parent (Resolve-Game $dialog.FileName) }
         Save-Paths
         $status.Text = '路径已保存。'
@@ -448,7 +576,9 @@ function Pick-File($Field, [bool]$IsEngine) {
 $engineBrowse.Add_Click({ try { Pick-File $engineBox $true } catch { Show-Error $_ } })
 $gameBrowse.Add_Click({ try { Pick-File $gameBox $false } catch { Show-Error $_ } })
 $releases.Add_Click({ try { [void][Diagnostics.Process]::Start($releasePage) } catch { Show-Error $_ } })
+$engineBox.Add_Leave({ Refresh-EngineFeatures; Sync-Choices $false })
 $reload.Add_Click({ try {
+    Refresh-EngineFeatures
     $script:syncing = $true
     try { Read-Graphics } finally { $script:syncing = $false }
     Sync-Choices $false
@@ -457,6 +587,8 @@ $reload.Add_Click({ try {
 $launch.Add_Click({ try {
     $engine = Resolve-Engine $engineBox.Text.Trim()
     $game = Resolve-Game $gameBox.Text.Trim()
+    Refresh-EngineFeatures
+    Sync-Choices $false
     Save-Paths
     Set-MenuSettings (Get-Graphics)
     Start-Engine $engine @('play', $game)
@@ -472,6 +604,18 @@ foreach ($button in $tools.Controls) {
                 $folder = Join-Path $engineHome 'logs'
                 if (!(Test-Path -LiteralPath $folder -PathType Container)) { throw '官方内核运行后会生成日志文件夹。' }
                 [void][Diagnostics.Process]::Start('explorer.exe', ('"' + [IO.Path]::GetFullPath($folder) + '"'))
+                return
+            }
+            if ($command -eq 'mods') {
+                $folder = [IO.Path]::GetFullPath((Join-Path $engineHome 'mods'))
+                [void][IO.Directory]::CreateDirectory($folder)
+                [void][Diagnostics.Process]::Start('explorer.exe', ('"' + $folder + '"'))
+                return
+            }
+            if ($command -eq 'bindings') {
+                $file = Join-Path $engineHome 'bindings.ini'
+                if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw '勾选鼠标和键盘并启动一次，内核会生成 bindings.ini。' }
+                [void][Diagnostics.Process]::Start('notepad.exe', ('"' + [IO.Path]::GetFullPath($file) + '"'))
                 return
             }
             $engine = Resolve-Engine $engineBox.Text.Trim()
@@ -492,6 +636,7 @@ $savedPaths = if (Test-Path -LiteralPath $pathsFile -PathType Leaf) {
 }
 $engineBox.Text = if ($savedPaths.engine) { $savedPaths.engine } elseif (Test-Path -LiteralPath $backupEngine -PathType Leaf) { $backupEngine }
 $gameBox.Text = if ($savedPaths.game) { $savedPaths.game } elseif (Test-Path -LiteralPath (Join-Path $backupGame 'game_scarlett_master.exe') -PathType Leaf) { $backupGame }
+Refresh-EngineFeatures
 Read-Graphics
 Sync-Choices $false
 $console.Add_SelectedIndexChanged({ Sync-Choices $false })
