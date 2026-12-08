@@ -1,17 +1,33 @@
-> 本项目仅提供启动器。游戏本体和 Darner／VIctory-NVIDIA 内核需要玩家自行准备。
+> **本项目仅提供启动器。** 游戏本体和 Darner／VIctory-NVIDIA 内核需要玩家自行准备。
 >
-> This project contains the launcher only. Supply your own game files and Darner or VIctory-NVIDIA engine.
+> **This project contains the launcher only.** Supply your own game files and Darner or VIctory-NVIDIA engine.
 
-# Darner Launcher v1.4.0 · 兼容合并测试版 / Merge test build support
+# Darner
+
+[English](#english) · [简体中文](#简体中文) · [下载与历史版本 / Downloads and releases](../../releases)
 
 ## 简体中文
 
-适配 v2026.12.05.01-test 的启动参数，为合并测试版使用独立的数据和缓存目录，并提供 NVIDIA 着色器堆查询、应用和撤销。
+Darner 的第三方 Windows x64 图形启动器，兼容旧版 VIctory-NVIDIA。支持切换内核、保存游戏路径、调整画面与帧生成，以及查看键鼠和手柄操作指南。内核自带工具会随其版本开放。支持的 Darner 版本可查询、应用和撤销 NVIDIA 着色器堆设置。
 
-从 Assets 下载启动器 EXE。双击运行后选择内核和游戏路径。该版本的源码见同一发布中的 Source code (zip) 或 Source code (tar.gz)。
+1. 在 Releases 下载最新的 `Darner-Launcher-v1.5.0.exe`，放到可写的目录里打开。
+2. 在「选择内核」选中自行准备的 `darner.exe` 或旧版 `victory.exe`。
+3. 选择游戏文件夹或其中的 `game_scarlett_master.exe`，然后启动。
+
+界面默认使用 Windows 界面语言。点击启动页的语言按钮并重新打开，即可切换中文和英文。合并测试版的设置、存档和缓存位于独立目录。切换前可通过当前内核的 F1 菜单导出存档。
+
+在 Windows PowerShell 5.1 运行 `powershell.exe -File .\build.ps1`，输出到 `build`。预编译的单文件 EXE 和对应的源码标签均在 Releases。历史版本保留原本的 VIctory-NVIDIA 或 Darner 产品名。
 
 ## English
 
-Adapts to v2026.12.05.01-test launch options, keeps its data and cache in separate folders, and adds NVIDIA shader heap status, apply and remove commands.
+A third-party Windows x64 launcher for Darner, with support for classic VIctory-NVIDIA engines. Switch engines, save game paths, configure graphics and frame generation, and look up keyboard and controller controls. Engine tools become available as supported by the selected executable. Supported Darner builds can query, apply or remove the NVIDIA shader heap profile.
 
-Download the launcher EXE from Assets, open it, and select the engine and game path. Use Source code (zip) or Source code (tar.gz) on this release for the matching source.
+1. Download `Darner-Launcher-v1.5.0.exe` from Releases and open it from a writable folder.
+2. Select your own `darner.exe` or classic `victory.exe`.
+3. Select your game folder or `game_scarlett_master.exe`, then launch.
+
+The interface follows your Windows display language by default. Use the language button on the launch tab and reopen to switch between English and Simplified Chinese. Merge test builds use their own data, settings and cache. Export saves from the current engine's F1 menu before switching if you want to move a save.
+
+Build on Windows with Windows PowerShell 5.1 using `powershell.exe -File .\build.ps1`. Output goes to `build`. Releases includes the standalone executable and matching source tags. Earlier releases retain their original VIctory-NVIDIA or Darner branding.
+
+上游内核 / Upstream engine: [TrustNo1/Darner](https://git.gtahub.st/TrustNo1/Darner/releases).
