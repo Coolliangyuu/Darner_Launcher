@@ -62,7 +62,8 @@ function Get-EngineProfile {
 
     $profileHome = Join-Path $env:LOCALAPPDATA 'darner'
     $pendingHome = $null
-    $override = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { $env:VICTORY_HOME }
+    $override = if ($env:DARNER_HOME -and (!$script:engineFeatures.NativeRun -or $env:DARNER_HOME_PICKED -ne '1')) { $env:DARNER_HOME }
+        elseif (!$script:engineFeatures.NativeRun) { $env:VICTORY_HOME }
     if ($override) { $profileHome = $override }
     elseif ($script:engineFeatures.Folders) {
         $foldersFile = Join-Path $profileHome 'folders.txt'
@@ -75,6 +76,7 @@ function Get-EngineProfile {
             $pendingHome = $folders.MOVE_HOME_FROM
         }
     }
+    if ($script:engineFeatures.NativeRun) { return @{ Home = $profileHome; PendingHome = $pendingHome } }
     if (!$override -and ![IO.Directory]::Exists($profileHome) -and [IO.Directory]::Exists($legacyHome) -and
         $profileHome -eq (Join-Path $env:LOCALAPPDATA 'darner')) {
         # Darner moves this directory itself. Stage the new settings inside it so it can do that.
@@ -126,6 +128,110 @@ function Resolve-Game([string]$Path) {
     return $file.FullName
 }
 
+function Resolve-EnginePath([string]$Path) {
+    if (!$Path) { return }
+    if (![IO.Path]::IsPathRooted($Path)) { $Path = Join-Path (Split-Path -Parent (Resolve-Engine $engineBox.Text.Trim())) $Path }
+    return [IO.Path]::GetFullPath($Path)
+}
+
+function Get-NativeSettingsProfile([string]$Game) {
+    $titleId = [uint32]0
+    $manifest = Join-Path (Split-Path -Parent $Game) 'MicrosoftGame.config'
+    if ([IO.File]::Exists($manifest)) {
+        $xml = [Xml.XmlDocument]::new()
+        $readerSettings = [Xml.XmlReaderSettings]::new()
+        $readerSettings.DtdProcessing = 'Ignore'
+        $reader = [Xml.XmlReader]::Create($manifest, $readerSettings)
+        try { $xml.Load($reader) } finally { $reader.Dispose() }
+        $title = $xml.SelectSingleNode('/*[local-name()="Game"]/*[local-name()="TitleId"]')
+        if ($title) { [void][uint32]::TryParse($title.InnerText.Trim(), [Globalization.NumberStyles]::AllowHexSpecifier, [Globalization.CultureInfo]::InvariantCulture, [ref]$titleId) }
+    }
+    $folder = $titleId.ToString('X8')
+    $profile = Get-EngineProfile
+    $nativeHome = Resolve-EnginePath $profile.Home
+    $override = if ($env:DARNER_DATA_DIR_PICKED -ne '1' -and $env:DARNER_DATA_DIR) { $env:DARNER_DATA_DIR.Trim().Trim('"').Trim() }
+    $data = if ($override) { Resolve-EnginePath $override } else { Join-Path $nativeHome 'data' }
+    $titleFolder = Join-Path $data $folder
+    $pendingHome = Resolve-EnginePath $profile.PendingHome
+    $files = @{}
+    foreach ($name in 'settings.ini', 'menu_style.ini') {
+        $write = Join-Path $titleFolder $name
+        $read = $write
+        if ($pendingHome -and !$override -and ![IO.File]::Exists($write)) {
+            $read = Join-Path $pendingHome "data\$folder\$name"
+        }
+        $files[$name] = @{ Read = $read; Write = $write }
+    }
+
+    $engineDir = Split-Path -Parent (Resolve-Engine $engineBox.Text.Trim())
+    $controls = Join-Path $nativeHome 'controls.ini'
+    $preferredControls = Resolve-EnginePath $env:DARNER_CONTROLS_INI
+    $candidates = @($preferredControls, $controls)
+    if ($pendingHome -and ![IO.File]::Exists($controls)) {
+        $oldControls = Join-Path $pendingHome 'controls.ini'
+        if ([IO.File]::Exists($oldControls)) { $candidates += $oldControls }
+    }
+    $candidates += (Join-Path $engineDir 'controls.ini'), (Join-Path $titleFolder 'controls.ini')
+    $read = $candidates | Where-Object { $_ -and [IO.File]::Exists($_) } | Select-Object -First 1
+    $write = if ($oldControls -and $read -eq $oldControls) { $controls }
+        elseif ($read) { $read } elseif ($preferredControls) { $preferredControls } else { $controls }
+    $files['controls.ini'] = @{ Read = $read; Write = $write }
+    return $files
+}
+
+# F1's settings.ini strips inline comments. Its menu_style.ini uses the entire value.
+function Get-NativeIniEntries([string[]]$Lines, [string]$FileName) {
+    for ($line = 0; $line -lt $Lines.Count; $line++) {
+        if ($Lines[$line] -cnotmatch '^\s*([a-z][a-z0-9_]*)\s*=\s*(.*)$') { continue }
+        $key = $Matches[1]
+        $value = $Matches[2]
+        $comment = ''
+        if ($FileName -ne 'menu_style.ini' -and $value -match '^(.*?)([;#].*)$') {
+            $value = $Matches[1]
+            $comment = $Matches[2]
+        }
+        @{ Key = $key; Value = $value.Trim(); Line = $line; Comment = $comment }
+    }
+}
+
+function Read-NativeIni([string]$Path) {
+    if ($Path -and [IO.File]::Exists($Path)) { [IO.File]::ReadAllLines($Path) }
+}
+
+function Update-NativeIni($Paths, [string]$Name, $Changes) {
+    $read = if ([IO.File]::Exists($Paths.Write)) { $Paths.Write } else { $Paths.Read }
+    $lines = @(Read-NativeIni $read)
+    $entries = @(Get-NativeIniEntries $lines $Name)
+    $latest = @{}
+    foreach ($entry in $entries) { $latest[$entry.Key] = $entry }
+    $newLines = [Collections.Generic.List[string]]::new()
+    $removed = [Collections.Generic.HashSet[int]]::new()
+    foreach ($key in $Changes.Keys) {
+        $value = $Changes[$key]
+        if ($latest.ContainsKey($key)) {
+            if ($value) {
+                $entry = $latest[$key]
+                $lines[$entry.Line] = "$key = $value" + $(if ($entry.Comment) { " $($entry.Comment)" })
+            } else {
+                foreach ($entry in $entries) {
+                    if ($entry.Key -ne $key) { continue }
+                    if ($entry.Comment) { $lines[$entry.Line] = $entry.Comment }
+                    else { [void]$removed.Add($entry.Line) }
+                }
+            }
+        } elseif ($value) { $newLines.Add("$key = $value") }
+    }
+    $lines = @(for ($line = 0; $line -lt $lines.Count; $line++) { if (!$removed.Contains($line)) { $lines[$line] } })
+    if ($newLines.Count -and $Name -eq 'settings.ini') {
+        $section = [Array]::IndexOf($lines, '[picture]')
+        if ($section -ge 0) {
+            $insertAt = $section + 1
+            $lines = @($lines | Select-Object -First $insertAt) + $newLines.ToArray() + @($lines | Select-Object -Skip $insertAt)
+        } else { $lines += @('', '[picture]') + $newLines.ToArray() }
+    } else { $lines += $newLines.ToArray() }
+    Write-SettingsFile $Paths.Write (($lines -join "`r`n") + "`r`n")
+}
+
 function Join-EngineArguments([string[]]$Arguments) {
     # All arguments are fixed command tokens or files resolved by Windows.
     return ($Arguments | ForEach-Object { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' }) -join ' '
@@ -170,7 +276,7 @@ function Invoke-EngineCommand([string]$Engine, [string[]]$Arguments, [int]$Timeo
 }
 
 $form = [Windows.Forms.Form]::new()
-$form.Text = $(Get-LauncherText 'Darner 启动器 v1.5.1' 'Darner Launcher v1.5.1')
+$form.Text = $(Get-LauncherText 'Darner 启动器 v1.6.0' 'Darner Launcher v1.6.0')
 $form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 10)
 $form.AutoScaleMode = 'Dpi'
 $form.StartPosition = 'CenterScreen'
@@ -334,6 +440,20 @@ $engineBox = Add-Field $play $(Get-LauncherText '内核 EXE' 'Engine EXE') $(Get
 $gameBrowse = New-Button $(Get-LauncherText '选择游戏…' 'Browse game…')
 $gameBox = Add-Field $play $(Get-LauncherText '游戏路径' 'Game path') $(Get-LauncherText '可以填游戏文件夹，或选择里面的 game_scarlett_master.exe。' 'Select the game folder or game_scarlett_master.exe inside it.') $gameBrowse
 
+$nativeInfoRow = Add-Row $play 0
+$nativeInfo = Add-HelpLabel $play $(Get-LauncherText '设置与游戏 F1 共用。「跟随内核」使用默认值，修改后可保存或直接启动。' 'Shares settings with F1. Use Engine default to let Darner choose, or save and launch with your selections.') 0 $nativeInfoRow 4
+$nativeInfo.Visible = $false
+$nativeGraphicsRow = Add-Row $play 0
+$nativeGraphics = [Windows.Forms.TableLayoutPanel]::new()
+$nativeGraphics.ColumnCount = 4
+$nativeGraphics.Dock = 'Top'
+$nativeGraphics.AutoSize = $true
+$nativeGraphics.AutoSizeMode = 'GrowAndShrink'
+$nativeGraphics.Margin = [Windows.Forms.Padding]::new(0)
+$play.Controls.Add($nativeGraphics, 0, $nativeGraphicsRow)
+$play.SetColumnSpan($nativeGraphics, 4)
+$nativeGraphics.Visible = $false
+$graphicsStartRow = $play.RowCount
 $console = Add-Choice $play $(Get-LauncherText '主机模式' 'Console mode') ([ordered]@{
     'series-s' = @($(Get-LauncherText 'Series S（较轻）' 'Series S (lighter)'), $(Get-LauncherText '默认输出 1080p，提供较低的内部渲染档位。显卡余量有限时可先从这档起步。' 'Defaults to 1080p output and offers lower internal resolutions for GPUs with less headroom.'))
     'series-x' = @($(Get-LauncherText 'Series X（较重）' 'Series X (heavier)'), $(Get-LauncherText '使用较高的输出分辨率，适合优先追求画质且显卡还有余量时。' 'Higher output resolutions for GPUs with available headroom.'))
@@ -442,6 +562,7 @@ $advisor = $flagControls[$(Get-LauncherText '帧率瓶颈面板' 'FPS bottleneck
 $fullscreen = $flagControls[$(Get-LauncherText '无边框全屏' 'Borderless fullscreen')]
 $fpsLine = $flagControls[$(Get-LauncherText '顶部 FPS' 'Top FPS display')]
 $panel = $flagControls[$(Get-LauncherText '统计面板' 'Statistics overlay')]
+$graphicsRows = @($graphicsStartRow..($play.RowCount - 1) | ForEach-Object { $play.RowStyles[$_].Height })
 
 $actions = [Windows.Forms.FlowLayoutPanel]::new()
 $actions.Dock = 'Fill'
@@ -450,8 +571,10 @@ $launch.BackColor = [Drawing.Color]::FromArgb(14, 85, 108)
 $launch.ForeColor = [Drawing.Color]::White
 $launch.FlatStyle = 'Flat'
 $reloadButton = New-Button $(Get-LauncherText '读取 F1 设置' 'Read F1 settings') 130
+$saveSettingsButton = New-Button $(Get-LauncherText '保存设置' 'Save settings') 130
+$saveSettingsButton.Visible = $false
 $releases = New-Button $(Get-LauncherText 'Darner 发布页' 'Darner releases') 148
-$actions.Controls.AddRange(@($launch, $reloadButton, $releases))
+$actions.Controls.AddRange(@($launch, $saveSettingsButton, $reloadButton, $releases))
 $playPage.Controls.Add($actions, 0, 1)
 $languageButton = New-Button $(Get-LauncherText 'English' '简体中文') 95
 $actions.Controls.Add($languageButton)
@@ -598,6 +721,56 @@ foreach ($setting in $darnerChoices) {
 $darnerSettings.RowCount++
 [void]$darnerSettings.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
 
+$nativeAdvanced = New-Table $darnerTab 4
+$nativeAdvanced.Visible = $false
+foreach ($table in $nativeGraphics, $nativeAdvanced) {
+    [void]$table.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 154))
+    [void]$table.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 36))
+    [void]$table.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 64))
+    [void]$table.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 0))
+}
+$nativeFields = [Collections.Generic.List[hashtable]]::new()
+$nativeOnOff = [ordered]@{ '1' = (Get-LauncherText '开启' 'On'); '0' = (Get-LauncherText '关闭' 'Off') }
+
+function Add-NativeChoice($Table, [string]$File, [string]$Key, [string]$Label, [string]$Help, $Items) {
+    $options = [ordered]@{ '' = @((Get-LauncherText '跟随内核' 'Engine default'), $Help) }
+    foreach ($value in $Items.get_Keys()) { $options[$value] = @($Items[$value], $Help) }
+    $box = Add-Choice $Table $Label $options $(Get-LauncherText '先选择游戏路径。' 'Select the game path first.')
+    $nativeFields.Add(@{ File = $File; Key = $Key; Box = $box })
+}
+
+$pictureFile = 'settings.ini'
+$menuFile = 'menu_style.ini'
+Add-NativeChoice $nativeGraphics $menuFile 'console' $(Get-LauncherText '主机模式' 'Console mode') $(Get-LauncherText 'Series S 通常更省显存。两个模式都可以选 1080p 输出。' 'Series S generally uses less video memory. Both modes can output at 1080p.') ([ordered]@{ 'series-s' = 'Series S'; 'series-x' = 'Series X' })
+Add-NativeChoice $nativeGraphics $pictureFile 'resolution' $(Get-LauncherText '输出分辨率' 'Output resolution') $(Get-LauncherText '控制画面和窗口分辨率。超分质量单独决定内部渲染比例。' 'Sets the image and window size. Upscaling quality controls the internal render scale.') ([ordered]@{ '1920x1080' = '1920 × 1080'; '2560x1440' = '2560 × 1440'; '3840x2160' = '3840 × 2160'; '1280x720' = '1280 × 720'; '1664x936' = '1664 × 936'; '3440x1440' = '3440 × 1440'; '5120x1440' = '5120 × 1440' })
+Add-NativeChoice $nativeGraphics $pictureFile 'upscaler' $(Get-LauncherText '超分类型' 'Upscaler') $(Get-LauncherText 'DLSS 和 FSR 运行库可在「官方工具」安装。DittoSR 使用自行安装的运行库。' 'Install DLSS or FSR from Engine tools. DittoSR uses a separately installed runtime.') ([ordered]@{ dlss = 'NVIDIA DLSS'; fsr = 'AMD FSR'; dittosr = 'DittoSR'; off = $(Get-LauncherText '游戏自带' 'Game upscaler') })
+Add-NativeChoice $nativeGraphics $pictureFile 'upscaler_mode' $(Get-LauncherText '超分质量' 'Upscaling quality') $(Get-LauncherText '质量档保留更多细节。平衡与性能档降低内部渲染分辨率。' 'Quality keeps more detail. Balanced and Performance use a lower internal render scale.') ([ordered]@{ native = $(Get-LauncherText '原生（DLSS 为 DLAA）' 'Native (DLAA with DLSS)'); 'ultra quality' = $(Get-LauncherText '超级质量' 'Ultra Quality'); quality = $(Get-LauncherText '质量' 'Quality'); balanced = $(Get-LauncherText '平衡' 'Balanced'); performance = $(Get-LauncherText '性能' 'Performance'); 'ultra performance' = $(Get-LauncherText '超级性能' 'Ultra Performance') })
+Add-NativeChoice $nativeGraphics $pictureFile 'frame_generator' $(Get-LauncherText '帧生成类型' 'Frame generator') $(Get-LauncherText '可独立选择超分与插帧类型。FSR 和 DittoSR 最高 2×。' 'The upscaler and frame generator are independent. FSR and DittoSR support up to 2×.') ([ordered]@{ dlss = 'NVIDIA DLSS'; fsr = 'AMD FSR'; mvfg = 'MVFG'; ditto = 'DittoSR' })
+Add-NativeChoice $nativeGraphics $pictureFile 'frame_generation' $(Get-LauncherText '帧生成倍率' 'Frame generation factor') $(Get-LauncherText '需要启用超分。DLSS 与 MVFG 的实际倍率取决于显卡和画面状态。' 'Requires an upscaler. The effective DLSS or MVFG factor depends on hardware and display state.') ([ordered]@{ off = $(Get-LauncherText '关闭' 'Off'); '2x' = '2×'; '3x' = '3×'; '4x' = '4×'; '5x' = '5×'; '6x' = '6×' })
+Add-NativeChoice $nativeGraphics $pictureFile 'frame_rate' $(Get-LauncherText '渲染帧率上限' 'Rendered FPS limit') $(Get-LauncherText '限制游戏渲染节奏。帧生成后的显示帧率可高于这个值。' 'Caps the game render rate. Display FPS with frame generation can exceed this value.') ([ordered]@{ '30' = '30 FPS'; '40' = '40 FPS'; '60' = '60 FPS'; '120' = '120 FPS'; '144' = '144 FPS'; '240' = '240 FPS'; unlimited = $(Get-LauncherText '不限制' 'Unlimited') })
+Add-NativeChoice $nativeGraphics $menuFile 'ray_tracing' $(Get-LauncherText '光线追踪' 'Ray tracing') $(Get-LauncherText '软件光追由着色器计算，硬件光追使用显卡的光追单元。' 'Software ray tracing uses shaders. Hardware ray tracing uses GPU ray-tracing units.') ([ordered]@{ off = $(Get-LauncherText '关闭' 'Off'); software = $(Get-LauncherText '软件光追' 'Software'); hardware = $(Get-LauncherText '硬件光追' 'Hardware') })
+Add-NativeChoice $nativeGraphics $menuFile 'controls' $(Get-LauncherText '输入设备' 'Input device') $(Get-LauncherText '选手柄或 DualSense 可让游戏优先使用手柄输入。' 'Select Controller or DualSense to use controller input.') ([ordered]@{ auto = $(Get-LauncherText '自动识别' 'Auto detect'); pad = $(Get-LauncherText '手柄' 'Controller'); dualsense = 'DualSense'; mnk = $(Get-LauncherText '鼠标和键盘' 'Mouse and keyboard') })
+Add-NativeChoice $nativeGraphics $menuFile 'prompts' $(Get-LauncherText '按键图标' 'Button icons') $(Get-LauncherText '用手柄时可指定 Xbox 或 PlayStation 图标。' 'Choose Xbox or PlayStation icons when using a controller.') ([ordered]@{ auto = $(Get-LauncherText '自动识别' 'Auto detect'); xbox = 'Xbox（A B X Y）'; playstation = 'PlayStation（× ○ □ △）'; keys = $(Get-LauncherText '键盘图标' 'Keyboard icons') })
+
+Add-NativeChoice $nativeAdvanced $pictureFile 'reflex' 'NVIDIA Reflex' $(Get-LauncherText '降低渲染队列延迟。Boost 可维持较高 GPU 频率。' 'Reduces render queue latency. Boost can sustain higher GPU clocks.') ([ordered]@{ off = $(Get-LauncherText '关闭' 'Off'); on = $(Get-LauncherText '开启' 'On'); boost = 'On + Boost' })
+Add-NativeChoice $nativeAdvanced $menuFile 'dlss_preset' $(Get-LauncherText 'DLSS 模型' 'DLSS model') $(Get-LauncherText '可指定 NVIDIA DLSS 模型，实际可用性取决于运行库。' 'Select an NVIDIA DLSS model. Availability depends on the runtime.') ([ordered]@{ k = 'K'; j = 'J'; m = 'M'; l = 'L' })
+Add-NativeChoice $nativeAdvanced $menuFile 'fg_backend' $(Get-LauncherText 'DLSS 插帧后端' 'DLSS FG backend') $(Get-LauncherText '用于对比 Darner 直接 NGX 路径与 NVIDIA Streamline。' 'Choose between Darner’s direct NGX path and NVIDIA Streamline.') ([ordered]@{ ngx = 'Darner / NGX'; streamline = 'Streamline' })
+Add-NativeChoice $nativeAdvanced $menuFile 'movie_gate' $(Get-LauncherText '过场插帧保护' 'Cutscene FG guard') $(Get-LauncherText '按 Darner 的过场检测暂停插帧，便于排查过场画面问题。' 'Lets Darner pause frame generation when it detects a cutscene.') $nativeOnOff
+Add-NativeChoice $nativeAdvanced $pictureFile 'texture_detail' $(Get-LauncherText '贴图细节' 'Texture detail') $(Get-LauncherText '降低一级或两级可缓解显存压力。' 'Drop one or two texture levels to reduce video-memory use.') ([ordered]@{ full = $(Get-LauncherText '完整' 'Full'); '1 level down' = $(Get-LauncherText '降低一级' 'One level down'); '2 levels down' = $(Get-LauncherText '降低两级' 'Two levels down') })
+Add-NativeChoice $nativeAdvanced $menuFile 'aspect_ratio' $(Get-LauncherText '画面宽高比' 'Aspect ratio') $(Get-LauncherText '适用于 Series X 的 1440p 画面。' 'Applies to Series X at 1440p.') ([ordered]@{ '16:9' = '16:9'; '16:10' = '16:10'; '21:9' = '21:9'; '32:9' = '32:9'; '4:3' = '4:3' })
+Add-NativeChoice $nativeAdvanced $menuFile 'sharpener' $(Get-LauncherText '锐化算法' 'Sharpening algorithm') $(Get-LauncherText '选择 NIS 或 CAS。下一项决定锐化强度。' 'Choose NIS or CAS. The next setting controls its strength.') ([ordered]@{ nis = 'NVIDIA NIS'; cas = 'AMD CAS' })
+$sharpness = [ordered]@{ off = $(Get-LauncherText '关闭' 'Off') }
+foreach ($step in 1..10) { $sharpness[($step / 10).ToString('0.#', [Globalization.CultureInfo]::InvariantCulture)] = "$($step * 10)%" }
+Add-NativeChoice $nativeAdvanced $pictureFile 'upscaler_sharpening' $(Get-LauncherText '锐化强度' 'Sharpening strength') $(Get-LauncherText '调节超分后的边缘锐度。' 'Adjusts the sharpness of the upscaled image.') $sharpness
+Add-NativeChoice $nativeAdvanced $menuFile 'display_mode' $(Get-LauncherText '窗口模式' 'Window mode') $(Get-LauncherText '无边框模式可填满屏幕并方便切换窗口。' 'Borderless mode fills the screen and makes switching windows easier.') ([ordered]@{ windowed = $(Get-LauncherText '窗口' 'Windowed'); borderless = $(Get-LauncherText '无边框全屏' 'Borderless') })
+Add-NativeChoice $nativeAdvanced $menuFile 'hdr' 'HDR' $(Get-LauncherText '使用前先为游戏显示器开启 Windows HDR。' 'Turn on Windows HDR on the game display first.') $nativeOnOff
+Add-NativeChoice $nativeAdvanced $menuFile 'fps_line' $(Get-LauncherText '顶部 FPS' 'Top FPS display') $(Get-LauncherText '在画面上方显示帧率。' 'Shows the frame-rate counter at the top of the game window.') $nativeOnOff
+Add-NativeChoice $nativeAdvanced $menuFile 'perf_overlay' $(Get-LauncherText '统计面板' 'Statistics overlay') $(Get-LauncherText '显示帧时间、视频内存和 GPU 等运行信息。' 'Displays frame timing, video memory and GPU information.') ([ordered]@{ '0' = $(Get-LauncherText '关闭' 'Off'); mini = $(Get-LauncherText '精简' 'Compact'); '1' = $(Get-LauncherText '详细' 'Detailed') })
+Add-NativeChoice $nativeAdvanced $menuFile 'stats_see' $(Get-LauncherText '统计面板透明度' 'Stats transparency') $(Get-LauncherText '百分比越高，越能看清面板后的画面。' 'Higher values make the game behind the panel easier to see.') ([ordered]@{ '25' = '25%'; '50' = '50%'; '75' = '75%'; '100' = '100%' })
+Add-NativeChoice $nativeAdvanced $menuFile 'what_limits_fps' $(Get-LauncherText '帧率瓶颈面板' 'FPS bottleneck overlay') $(Get-LauncherText '显示 Darner 对当前渲染瓶颈的判断。' 'Shows Darner’s estimate of what is limiting frame rate.') $nativeOnOff
+Add-NativeChoice $nativeAdvanced $menuFile 'ds_triggers' $(Get-LauncherText 'DualSense 自适应扳机' 'DualSense adaptive triggers') $(Get-LauncherText '控制 DualSense 的自适应扳机反馈。' 'Controls adaptive trigger feedback on DualSense.') $nativeOnOff
+Add-NativeChoice $nativeAdvanced 'controls.ini' 'vehicle_auto_center' $(Get-LauncherText '车辆视角回正' 'Vehicle camera centering') $(Get-LauncherText '驾驶时自动把镜头转回车后。' 'Returns the camera behind the vehicle when driving.') $nativeOnOff
+
 $tools = New-Table $toolsTab 2
 $tools.AutoScroll = $true
 [void]$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 180))
@@ -605,13 +778,14 @@ $tools.AutoScroll = $true
 $toolList = @(
     @{Name=$(Get-LauncherText '预热着色器' 'Preload shaders'); Command='preload'; Note=$(Get-LauncherText '使用选中的内核预热游戏。耗时较长，可在控制台查看进度。' 'Preloads shaders with the selected engine. Follow progress in its console.')},
     @{Name=$(Get-LauncherText '安装 NVIDIA DLSS' 'Install NVIDIA DLSS'); Command='get-dlss'; Note=$(Get-LauncherText '从 NVIDIA 下载 DLSS 和帧生成所需文件。' 'Downloads DLSS upscaling and frame generation files from NVIDIA.')},
-    @{Name=$(Get-LauncherText '安装 AMD FSR 3' 'Install AMD FSR 3'); Command='get-fsr'; Note=$(Get-LauncherText '下载 AMD FSR 3 帧生成所需文件。' 'Downloads the files needed for AMD FSR 3 frame generation.')},
+    @{Name=$(Get-LauncherText '安装 AMD FSR' 'Install AMD FSR'); Command='get-fsr'; Note=$(Get-LauncherText '下载所选内核支持的 AMD 超分和帧生成文件。' 'Downloads the AMD upscaling and frame generation files supported by the selected engine.')},
     @{Name=$(Get-LauncherText '安装 D3D12 运行库' 'Install D3D12 runtime'); Command='get-d3d12'; Note=$(Get-LauncherText '官方内核的 Windows 10 兼容工具。' 'Runs the upstream Windows 10 compatibility tool.')},
     @{Name=$(Get-LauncherText '下载 MFG Unlocker' 'Download MFG Unlocker'); Command='get-mfg'; Note=$(Get-LauncherText 'RTX 20/30 的可选第三方模组，下载后可在游戏 F1 中启用。' 'Optional third-party mod for RTX 20 and 30 series. Enable it in F1 after downloading.')},
     @{Name=$(Get-LauncherText '检查 DLSS 支持' 'Check DLSS support'); Command='upscaler-check'; Note=$(Get-LauncherText '查看本机 DLSS 和帧生成支持情况。' 'Shows upscaling and frame generation support on this PC.')},
-    @{Name=$(Get-LauncherText '打开键位配置' 'Open key bindings'); Command='bindings'; Note=$(Get-LauncherText '查看 bindings.ini。进游戏后可用 F1 的 KEY BINDINGS 即时改键。' 'Open bindings.ini. Change keys live from KEY BINDINGS in the game''s F1 menu.')},
+    @{Name=$(Get-LauncherText '打开键位配置' 'Open key bindings'); Command='bindings'; Note=$(Get-LauncherText '打开所选内核使用的 controls.ini 或 bindings.ini。' 'Opens the controls.ini or bindings.ini used by the selected engine.')},
     @{Name=$(Get-LauncherText '打开模组文件夹' 'Open mods folder'); Command='mods'; Note=$(Get-LauncherText '新版内核会在启动时加载这个文件夹里的模组 DLL。' 'Supported engines load DLL mods from this folder at startup.')},
     @{Name=$(Get-LauncherText '打开日志文件夹' 'Open logs folder'); Command='logs'; Note=$(Get-LauncherText '查看所选内核生成的日志。' 'Opens the logs created by the selected engine.')},
+    @{Name=$(Get-LauncherText '打包 Darner 日志' 'Bundle Darner logs'); Command='zip-logs'; Note=$(Get-LauncherText '调用新版内核打包日志和设置。分享前可检查 ZIP 内容。' 'Bundles logs and settings using the new engine. Review the ZIP before sharing it.')},
     @{Name=$(Get-LauncherText '打开配置文件夹' 'Open settings folder'); Command='profile'; Note=$(Get-LauncherText '查看所选内核的设置和数据文件夹。' 'Opens the selected engine''s settings and data folder.')},
     @{Name=$(Get-LauncherText '查询 NVIDIA 着色器堆' 'Check NVIDIA shader heap'); Command='nv-status'; Note=$(Get-LauncherText '检查 NVIDIA 驱动为所选内核名称应用的着色器堆大小。' 'Shows the shader heap size that the NVIDIA driver applies to the selected executable name.')},
     @{Name=$(Get-LauncherText '应用 2048 MiB' 'Apply 2048 MiB'); Command='nv-install'; Note=$(Get-LauncherText '缓解部分光追设备丢失崩溃。关闭游戏后操作，需要管理员确认。' 'Can reduce some ray-tracing device-loss crashes. Close the game before applying and approve the administrator prompt.')},
@@ -641,8 +815,8 @@ function Show-Error($ErrorRecord) {
     [void][Windows.Forms.MessageBox]::Show($form, $status.Text, $(Get-LauncherText 'Darner 启动器' 'Darner Launcher'), 'OK', 'Warning')
 }
 
-function Show-NvProfileStatus([string]$Engine, [string[]]$Target) {
-    $result = Invoke-EngineCommand $Engine (@('nv-profile', '--status') + $Target)
+function Show-NvProfileStatus([string]$Engine, [string[]]$Arguments) {
+    $result = Invoke-EngineCommand $Engine $Arguments
     if ($result.Code -ne 0) { throw $(Get-LauncherText "无法查询 NVIDIA 配置。$($result.Text)" "NVIDIA profile query failed. $($result.Text)") }
     $status.Text = $(Get-LauncherText '已查询 NVIDIA 着色器堆。' 'Checked the NVIDIA shader heap.')
     [void][Windows.Forms.MessageBox]::Show($form, $result.Text, $(Get-LauncherText 'NVIDIA 着色器堆' 'NVIDIA shader heap'), 'OK', 'Information')
@@ -658,7 +832,7 @@ $nvProfileTimer.Add_Tick({
     $script:nvProfileJob = $null
     try {
         if ($job.Process.ExitCode -ne 0) { throw $(Get-LauncherText "NVIDIA 配置命令失败（退出代码 $($job.Process.ExitCode)）。" "The NVIDIA profile command failed (exit code $($job.Process.ExitCode)).") }
-        Show-NvProfileStatus $job.Engine $job.Target
+        Show-NvProfileStatus $job.Engine $job.StatusArguments
     } catch { Show-Error $_ }
     finally { $job.Process.Dispose() }
 })
@@ -670,15 +844,19 @@ $form.Add_Disposed({
 function Invoke-NvProfileTool([string]$Engine, [string]$Command) {
     if ($script:nvProfileJob) { throw $(Get-LauncherText '已有 NVIDIA 配置命令在运行。' 'An NVIDIA profile command is already running.') }
     $probe = Invoke-EngineCommand $Engine @('nv-profile', '--help')
-    if ($probe.Code -ne 0 -or $probe.Text -notmatch '(?m)^\s*--status\b') { throw $(Get-LauncherText '所选内核未提供 NVIDIA 着色器堆命令。' 'The selected engine does not include the NVIDIA shader heap command.') }
+    $hasStatusFlag = $probe.Text -match '(?m)^\s*--status\b'
+    if ($probe.Code -ne 0 -or (!$hasStatusFlag -and !$script:engineFeatures.NativeRun)) { throw $(Get-LauncherText '所选内核未提供 NVIDIA 着色器堆命令。' 'The selected engine does not include the NVIDIA shader heap command.') }
     $engineName = [IO.Path]::GetFileName($Engine)
     $target = @()
     if ($engineName -ne 'darner.exe') {
         if ($probe.Text -notmatch '(?m)^\s*--exe\b') { throw $(Get-LauncherText '这个内核的驱动工具无法指定重命名的 EXE。' 'This engine''s driver tool cannot target a renamed executable.') }
         $target = @('--exe', $engineName)
     }
+    $statusArguments = @('nv-profile')
+    if ($hasStatusFlag) { $statusArguments += '--status' }
+    $statusArguments += $target
     if ($Command -eq 'nv-status') {
-        Show-NvProfileStatus $Engine $target
+        Show-NvProfileStatus $Engine $statusArguments
         return
     }
     if (Get-Process -Name 'darner*' -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -notlike '*launcher*' }) {
@@ -688,15 +866,19 @@ function Invoke-NvProfileTool([string]$Engine, [string]$Command) {
     $description = if ($Command -eq 'nv-remove') { $(Get-LauncherText '撤销 Darner 创建的 NVIDIA 着色器堆配置？' 'Remove the NVIDIA shader heap profile created by Darner?') } else { $(Get-LauncherText '为 Darner 应用 2048 MiB NVIDIA 着色器堆？' 'Apply a 2048 MiB NVIDIA shader heap for Darner?') }
     $notice = $(Get-LauncherText "$description`r`n`r`n内核：$Engine`r`n驱动按应用名称匹配，可能影响同名 Darner 内核。Windows 会要求管理员确认。" "$description`r`n`r`nEngine: $Engine`r`nThe driver matches application names. This can affect Darner builds with the same file name. Windows will request administrator approval.")
     if ([Windows.Forms.MessageBox]::Show($form, $notice, $(Get-LauncherText 'NVIDIA 驱动配置' 'NVIDIA driver profile'), 'YesNo', 'Question') -ne 'Yes') { return }
-    $arguments = Join-EngineArguments (@('nv-profile') + $operation + $target)
+    $arguments = @('nv-profile') + $operation
+    if (!$script:engineFeatures.NativeRun -or $Command -ne 'nv-remove') { $arguments += $target }
+    $arguments = Join-EngineArguments $arguments
     $process = Start-Process -FilePath $Engine -ArgumentList $arguments -WorkingDirectory (Split-Path -Parent $Engine) -Verb RunAs -WindowStyle Hidden -PassThru
-    $script:nvProfileJob = @{ Process = $process; Engine = $Engine; Target = $target }
+    $script:nvProfileJob = @{ Process = $process; Engine = $Engine; StatusArguments = $statusArguments }
     $status.Text = $(Get-LauncherText '正在更新 NVIDIA 配置。' 'Updating the NVIDIA profile.')
     $nvProfileTimer.Start()
 }
 
 $script:engineFeatures = @{}
 $script:engineProbeKey = $null
+$script:nativeSettingsKey = $null
+$script:nativeBaseline = @{}
 $script:syncing = $false
 $modeBySeriesS = @{ '720' = 'quality'; '626' = 'balanced'; '540' = 'performance'; '1080' = 'dlaa'; '360' = 'ultraperformance' }
 $seriesSByMode = @{}
@@ -714,7 +896,10 @@ function Refresh-EngineFeatures {
     }
     # The upstream EXE may be renamed. Detect the actual menu capabilities without launching it.
     $isMerge = $image.Contains('settings-cnf') -and $image.Contains('DARNER_PLAY_SET')
-    $isDarner = $image.Contains('darner-settings.txt') -and ($isMerge -or $image.Contains('DARNER_MENU_CONSOLE'))
+    $hasLegacySettings = $image.Contains('darner-settings.txt')
+    $isNativeRun = !$isMerge -and !$hasLegacySettings -and $image.Contains('menu_style.ini') -and
+        $image.Contains('Prepare, map and bind a title executable') -and $image.Contains('DARNER_GAME_DIR')
+    $isDarner = $isNativeRun -or ($hasLegacySettings -and ($isMerge -or $image.Contains('DARNER_MENU_CONSOLE')))
     $prefix = if ($isDarner) { 'DARNER_' } else { 'VICTORY_' }
     $customPrompts = !$isDarner -and $image.Contains('VICTORY_PROMPTS=playstation selected')
     $legacyPrompts = !$isDarner -and $image.Contains('VICTORY_PROMPTS') -and !$customPrompts -and !$image.Contains('CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off')
@@ -723,6 +908,7 @@ function Refresh-EngineFeatures {
     $script:engineFeatures = @{
         Darner = $isDarner
         Merge = $isMerge
+        NativeRun = $isNativeRun
         HasEngine = $image.Length -gt 0
         Folders = $isDarner -and $image.Contains('MOVE_HOME_FROM') -and $image.Contains('folders.txt')
         SeriesSDlaa = $image.Contains('1920X1080 (DLAA)')
@@ -758,18 +944,37 @@ function Refresh-EngineFeatures {
     $mouseKeyboard.Enabled = $script:engineFeatures.MouseKeyboard
     $vehicleCenter.Enabled = $script:engineFeatures.VehicleCenter
     $advisor.Enabled = $script:engineFeatures.Advisor
-    $toolButtons['bindings'].Enabled = $script:engineFeatures.MouseKeyboard
+    $toolButtons['bindings'].Enabled = $script:engineFeatures.MouseKeyboard -or $isNativeRun
     $toolButtons['mods'].Enabled = $script:engineFeatures.Mods
     foreach ($command in 'nv-status', 'nv-install', 'nv-remove') { $toolButtons[$command].Enabled = $script:engineFeatures.NvProfile }
-    foreach ($command in 'preload', 'get-mfg', 'upscaler-check') { $toolButtons[$command].Enabled = !$isMerge }
+    $toolButtons['preload'].Enabled = !$isMerge
+    foreach ($command in 'get-mfg', 'upscaler-check', 'get-d3d12') { $toolButtons[$command].Enabled = !$isNativeRun -and ($command -eq 'get-d3d12' -or !$isMerge) }
+    $toolButtons['zip-logs'].Enabled = $isNativeRun -and $image.Contains('zip-logs')
     $toolButtons['export-save'].Enabled = $script:engineFeatures.ExportSave
     $reloadButton.Enabled = !$isMerge
+    $saveSettingsButton.Visible = $isNativeRun
     $fpsLine.Enabled = !$isMerge
     $engineLabel.Text = if ($isMerge) { $(Get-LauncherText '已识别合并测试版。启动器设置、存档和缓存使用独立目录。其他选项可在游戏 F1 调整。' 'Merge test build detected. The launcher uses separate settings, saves and cache folders. Adjust other options inside the game''s F1 menu.') }
     elseif ($isDarner) { $(Get-LauncherText '已识别 Darner。这里的选项将在下次启动时应用。' 'Darner detected. Settings apply at next launch.') }
     elseif ($script:engineFeatures.HasEngine) { $(Get-LauncherText '当前选择的是旧版内核。Darner 专属设置在这里不可用。' 'Classic engine selected. Darner-specific settings are unavailable.') }
     else { $(Get-LauncherText '请选择内核 EXE。' 'Select an engine executable.') }
     $inputTabs.SelectedTab = if ($script:engineFeatures.MouseKeyboard) { $mouseTab } else { $padTab }
+
+    $play.SuspendLayout()
+    try {
+        $play.RowStyles[$nativeInfoRow].Height = if ($isNativeRun) { 40 } else { 0 }
+        $nativeInfo.Visible = $isNativeRun
+        $play.RowStyles[$nativeGraphicsRow].SizeType = if ($isNativeRun) { 'AutoSize' } else { 'Absolute' }
+        $nativeGraphics.Visible = $isNativeRun
+        for ($index = 0; $index -lt $graphicsRows.Count; $index++) {
+            $play.RowStyles[$graphicsStartRow + $index].Height = if ($isNativeRun) { 0 } else { $graphicsRows[$index] }
+        }
+        foreach ($control in $play.Controls) {
+            if ($play.GetRow($control) -ge $graphicsStartRow) { $control.Visible = !$isNativeRun }
+        }
+    } finally { $play.ResumeLayout() }
+    $darnerSettings.Visible = !$isNativeRun
+    $nativeAdvanced.Visible = $isNativeRun
 }
 
 function Set-EngineChoices([bool]$IsSeriesS) {
@@ -907,6 +1112,44 @@ function Get-MergeLaunchArguments([string]$Game, $Graphics) {
     return $arguments
 }
 
+function Get-LaunchArguments([string]$Game, $Graphics) {
+    if ($script:engineFeatures.NativeRun) { return @('run', $Game, '--execute') }
+    if ($script:engineFeatures.Merge) { return Get-MergeLaunchArguments $Game $Graphics }
+    return @('play', $Game)
+}
+
+function Read-NativeGraphics($Profile) {
+    $values = @{}
+    foreach ($name in $Profile.Keys) {
+        $values[$name] = @{}
+        foreach ($entry in (Get-NativeIniEntries @(Read-NativeIni $Profile[$name].Read) $name)) {
+            $values[$name][$entry.Key] = $entry.Value
+        }
+    }
+    $script:nativeBaseline = @{}
+    foreach ($field in $nativeFields) {
+        $value = if ($values.ContainsKey($field.File)) { $values[$field.File][$field.Key] }
+        if ($field.Key -eq 'upscaler_sharpening' -and $value -eq '1.0') { $value = '1' }
+        if ($field.Key -eq 'perf_overlay' -and $value -eq 'medium') { $value = '1' }
+        Set-Choice $field.Box $value
+        $field.Box.Enabled = [bool]$Profile.Count
+        $script:nativeBaseline[$field.Key] = Get-Choice $field.Box
+    }
+}
+
+function Save-NativeGraphics([string]$Game) {
+    $profile = Get-NativeSettingsProfile $Game
+    $changes = @{}
+    foreach ($field in $nativeFields) {
+        $value = Get-Choice $field.Box
+        if ($value -ceq $script:nativeBaseline[$field.Key]) { continue }
+        if (!$changes.ContainsKey($field.File)) { $changes[$field.File] = [ordered]@{} }
+        $changes[$field.File][$field.Key] = $value
+    }
+    foreach ($name in $changes.Keys) { Update-NativeIni $profile[$name] $name $changes[$name] }
+    Read-NativeGraphics (Get-NativeSettingsProfile $Game)
+}
+
 function Sync-Choices([bool]$FromPicture) {
     if ($script:syncing) { return }
     $script:syncing = $true
@@ -964,6 +1207,19 @@ function Sync-Choices([bool]$FromPicture) {
 function Update-SelectedEngine([bool]$Reload = $false) {
     $previousProbe = $script:engineProbeKey
     Refresh-EngineFeatures
+    if ($script:engineFeatures.NativeRun) {
+        $game = $null
+        try { $game = Resolve-Game $gameBox.Text.Trim() } catch { }
+        $profile = if ($game) { Get-NativeSettingsProfile $game } else { @{} }
+        $key = if ($game) { "$game|$($profile['settings.ini'].Write)|$($profile['settings.ini'].Read)" }
+        if ($Reload -or $script:engineProbeKey -ne $previousProbe -or $script:nativeSettingsKey -ne $key -or !$script:nativeBaseline.Count) {
+            Read-NativeGraphics $profile
+            $script:nativeSettingsKey = $key
+        }
+        $saveSettingsButton.Enabled = [bool]$game
+        $reloadButton.Enabled = [bool]$game
+        return
+    }
     if ($Reload -or $script:engineProbeKey -ne $previousProbe -or $script:loadedProfile -ne (Get-EngineProfile).Write) {
         $script:syncing = $true
         try { Read-Graphics } finally { $script:syncing = $false }
@@ -983,7 +1239,10 @@ function Pick-File($Field, [bool]$IsEngine) {
             $Field.Text = Resolve-Engine $dialog.FileName
             Update-SelectedEngine
         }
-        else { $Field.Text = Split-Path -Parent (Resolve-Game $dialog.FileName) }
+        else {
+            $Field.Text = Split-Path -Parent (Resolve-Game $dialog.FileName)
+            if ($script:engineFeatures.NativeRun) { Update-SelectedEngine }
+        }
         Save-Paths
         $status.Text = $(Get-LauncherText '路径已保存。' 'Paths saved.')
     } finally { $dialog.Dispose() }
@@ -993,18 +1252,30 @@ $engineBrowse.Add_Click({ try { Pick-File $engineBox $true } catch { Show-Error 
 $gameBrowse.Add_Click({ try { Pick-File $gameBox $false } catch { Show-Error $_ } })
 $releases.Add_Click({ try { [void][Diagnostics.Process]::Start($releasePage) } catch { Show-Error $_ } })
 $engineBox.Add_Leave({ try { Update-SelectedEngine } catch { Show-Error $_ } })
+$gameBox.Add_Leave({ try { if ($script:engineFeatures.NativeRun) { Update-SelectedEngine } } catch { Show-Error $_ } })
 $reloadButton.Add_Click({ try {
     Update-SelectedEngine $true
     $status.Text = $(Get-LauncherText '已读取官方 F1 设置。' 'Loaded the upstream F1 settings.')
+} catch { Show-Error $_ } })
+$saveSettingsButton.Add_Click({ try {
+    $game = Resolve-Game $gameBox.Text.Trim()
+    Update-SelectedEngine
+    Save-NativeGraphics $game
+    Save-Paths
+    $status.Text = $(Get-LauncherText '已保存 Darner 设置，下次启动时生效。' 'Darner settings saved for the next launch.')
 } catch { Show-Error $_ } })
 $launch.Add_Click({ try {
     $engine = Resolve-Engine $engineBox.Text.Trim()
     $game = Resolve-Game $gameBox.Text.Trim()
     Update-SelectedEngine
     Save-Paths
-    $graphics = Get-Graphics
-    Set-MenuSettings (Get-EngineProfile) $graphics
-    $arguments = if ($script:engineFeatures.Merge) { Get-MergeLaunchArguments $game $graphics } else { @('play', $game) }
+    $graphics = $null
+    if ($script:engineFeatures.NativeRun) { Save-NativeGraphics $game }
+    else {
+        $graphics = Get-Graphics
+        Set-MenuSettings (Get-EngineProfile) $graphics
+    }
+    $arguments = Get-LaunchArguments $game $graphics
     Start-Engine $engine $arguments
     $status.Text = $(Get-LauncherText '已启动官方内核。需要调整时可按 F1。' 'Engine started. Press F1 in the game for more settings.')
 } catch { Show-Error $_ } })
@@ -1044,13 +1315,17 @@ foreach ($button in $tools.Controls) {
                 return
             }
             if ($command -eq 'bindings') {
-                $file = Join-Path $profileHome 'bindings.ini'
-                if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw $(Get-LauncherText '勾选鼠标和键盘并启动一次，内核会生成 bindings.ini。' 'Enable Mouse and keyboard and start the game once to generate bindings.ini.') }
+                $file = if ($script:engineFeatures.NativeRun) { (Get-NativeSettingsProfile (Resolve-Game $gameBox.Text.Trim()))['controls.ini'].Read }
+                else { Join-Path $profileHome 'bindings.ini' }
+                if (!$file -or ![IO.File]::Exists($file)) { throw $(Get-LauncherText '先在游戏里修改并保存一次键位，再打开键位配置。' 'Save a binding from the in-game controls menu first.') }
                 [void][Diagnostics.Process]::Start('notepad.exe', ('"' + [IO.Path]::GetFullPath($file) + '"'))
                 return
             }
             $arguments = @($command)
-            if ($command -eq 'preload') { $arguments += Split-Path -Parent (Resolve-Game $gameBox.Text.Trim()) }
+            if ($command -eq 'preload') {
+                $game = Resolve-Game $gameBox.Text.Trim()
+                $arguments += if ($script:engineFeatures.NativeRun) { $game } else { Split-Path -Parent $game }
+            }
             if ($command -eq 'export-save') { $arguments += Resolve-Game $gameBox.Text.Trim() }
             if ($command -eq 'upscaler-check') {
                 # Keep the result visible after the one-shot diagnostic exits.
@@ -1079,9 +1354,9 @@ try {
     if ($Check) {
         $engine = Resolve-Engine $engineBox.Text.Trim()
         $game = Resolve-Game $gameBox.Text.Trim()
-        $arguments = if ($script:engineFeatures.Merge) { Get-MergeLaunchArguments $game (Get-Graphics) } else { @('play', $game) }
+        $arguments = Get-LaunchArguments $game $(if ($script:engineFeatures.Merge) { Get-Graphics })
         $checkResult = Invoke-EngineCommand $engine ($arguments + '--help')
-        if ($checkResult.Code -ne 0) { throw $(Get-LauncherText "官方内核的 play 参数检查失败。$($checkResult.Text)" "The upstream engine rejected the play command. $($checkResult.Text)") }
+        if ($checkResult.Code -ne 0) { throw $(Get-LauncherText "内核启动参数检查失败。$($checkResult.Text)" "The upstream engine rejected the launch command. $($checkResult.Text)") }
         Write-Output "Engine: $engine"
         Write-Output "Game: $game"
     } else { [void]$form.ShowDialog() }
